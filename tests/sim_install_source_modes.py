@@ -51,10 +51,13 @@ check(
     kit_block,
 )
 check(
-    "install.sh gives the --apps and room copies the installer's modes, not the tree's",
+    "install.sh gives the --apps and room copies the installer's modes and strips set-id bits",
     'chmod -R u=rwX,go=rX "$APPS/$app"' in apps_block
+    and 'find "$APPS/$app" -perm /6000 -exec chmod ug-s {} +' in apps_block
     and 'chmod -R u=rwX,go=rX "$ROOM"' in INST
-    and 'chmod -R u=rwX,go=rX "$kit/apps/$app"' in INST,
+    and 'find "$ROOM" -perm /6000 -exec chmod ug-s {} +' in INST
+    and 'chmod -R u=rwX,go=rX "$kit/apps/$app"' in INST
+    and 'find "$kit/apps/$app" -perm /6000 -exec chmod ug-s {} +' in INST,
     apps_block,
 )
 
@@ -213,6 +216,12 @@ def test_apps(as_root):
     (app / "setuid").chmod(0o4755)
     (app / "dist" / "app.js").write_text("js\n")
     (app / "dist" / "app.js").chmod(0o600)
+    (app / "group-dir").mkdir()
+    (app / "group-dir" / "file").write_text("g\n")
+    (app / "group-dir").chmod(0o2755)
+    (app / "user-dir").mkdir()
+    (app / "user-dir" / "file").write_text("u\n")
+    (app / "user-dir").chmod(0o4755)
     app.chmod(0o700)
     apmdir = T / "apps"
     apmdir.mkdir()
@@ -221,13 +230,15 @@ def test_apps(as_root):
     installed = apmdir / "draw"
     check(
         "an --apps copy: the app directory is 0755, a loose file 0644, a setuid file has no set-id bit, "
-        "and a 0700 subdirectory is traversable",
+        "a 0700 subdirectory is traversable, and setgid/setuid directories lose their set-id bit",
         out.returncode == 0
         and mode(installed) == 0o755
         and mode(installed / "index.html") == 0o644
         and mode(installed / "setuid") & 0o6000 == 0
         and mode(installed / "dist") == 0o755
-        and mode(installed / "dist" / "app.js") == 0o644,
+        and mode(installed / "dist" / "app.js") == 0o644
+        and mode(installed / "group-dir") == 0o755
+        and mode(installed / "user-dir") == 0o755,
         (
             out.returncode,
             out.stderr,
@@ -236,6 +247,8 @@ def test_apps(as_root):
             shown(installed / "setuid"),
             shown(installed / "dist"),
             shown(installed / "dist" / "app.js"),
+            shown(installed / "group-dir"),
+            shown(installed / "user-dir"),
         ),
     )
 
