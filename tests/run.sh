@@ -88,6 +88,7 @@ run sim_appstore.py
 run sim_not_found.py
 run sim_appstore_admin.py
 run sim_root_copies.py
+run sim_install_source_modes.py
 run sim_doctor_choices.py
 run sim_idle.py
 run sim_sbdocs.py

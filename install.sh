@@ -857,6 +857,10 @@ make_bundle() {
 			tar -C "$kit/irate-box" -xf -
 		ver="$(cut -d' ' -f1 "$here/VERSION" 2>/dev/null || echo unknown)"
 	fi
+	# The kit's code, like the installed code: the directory mode and no set-id bits come from the
+	# installer, not the checkout (setup.sh later hands this tree to install.sh as --src).
+	chmod 755 "$kit/irate-box"
+	find "$kit/irate-box" -perm /6000 -exec chmod ug-s {} +
 	printf '%s (offline kit, made %s)\n' "$ver" "$(date -u +%Y-%m-%d)" >"$kit/irate-box/VERSION"
 	echo "    irate-box $ver"
 	echo "==> The apps (downloaded and checked as the librarian does)"
@@ -1414,9 +1418,13 @@ if [ -n "$SRC" ]; then
 		--exclude=./clock.json --exclude=./settings.json --exclude='./tailscale.want*' --exclude='./*.code-workspace' . |
 		tar -C "$CODE" -xf -
 	# Root's alone, whatever modes the source carried (a checkout made with umask 002 would leave
-	# files group-writable): the root helper, the doctors and this script run from here.
+	# files group-writable): the root helper, the doctors and this script run from here. The directory's
+	# own mode is the installer's, never the source's (a 0700 checkout would hide /opt/irate-box from
+	# nginx), and no set-id bit comes in with a file.
 	chown -R root:root "$CODE"
 	chmod -R go-w "$CODE"
+	chmod 755 "$CODE"
+	find "$CODE" -perm /6000 -exec chmod ug-s {} +
 elif [ -d "$CODE/.git" ]; then
 	say "Updating $CODE"
 	git -C "$CODE" pull --ff-only
