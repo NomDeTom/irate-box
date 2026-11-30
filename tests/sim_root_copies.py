@@ -44,12 +44,12 @@ for what, src in (("a file with a second name (a hard link)", T / "second-name.z
         refused = e.message["id"] == "usb.copy.not-plain"
     check(f"{what}: refused, nothing copied", refused and not (T / "out.zim").exists())
 
-# install.sh's copies of the apps: no setuid, setgid or sticky bit.
+# install.sh's copies of the apps: the installer's modes, no setuid, setgid or sticky bit.
 inst = (REPO / "install.sh").read_text()
 copies = [m.start() for m in re.finditer(r'cp -a "\$APPS_SRC/[^"]*" "\$(APPS|ROOM)', inst)]
 check(
-    "install.sh: each app copied from a tree loses its setuid, setgid and sticky bits",
-    copies and all(re.search(r"chmod -R a-st", inst[i : i + 400]) for i in copies),
+    "install.sh: each app copied from a tree gets exact modes, without setuid, setgid or sticky bits",
+    copies and all(re.search(r"chmod -R u=rwX,go=rX", inst[i : i + 400]) for i in copies),
     len(copies),
 )
 
