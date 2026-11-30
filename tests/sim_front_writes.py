@@ -162,6 +162,107 @@ check(
     refused and nginx_front.transaction_state(tx_hub)["state"] == "recovery-required",
 )
 
+# A rerun after a forward step failed: the journal is recovery-required because the hub probe failed,
+# the hub is still dead, and begin must not ask it again. It still restores the snapshot and runs nginx -t;
+# the forward path probes the hub once it has started it.
+rerun = T / "rerun"
+rerun.mkdir()
+tx_rerun, rerun_site, rerun_env = T / "tx-rerun", rerun / "irate-box.conf", rerun / "hub.env"
+rerun_site.write_text("old site\n")
+rerun_env.write_text("PORT=80\n")
+nginx_front.begin(tx_rerun, [rerun_site, rerun_env])
+try:
+    nginx_front.rollback(tx_rerun, runner=good_runner, probe=bad_probe)
+except ValueError:
+    pass
+check(
+    "the failed run leaves the rerun's journal recovery-required",
+    nginx_front.transaction_state(tx_rerun)["state"] == "recovery-required",
+)
+# The failed candidate's files, as a partial run would leave them (a replace, as the front's writers do).
+durable.write_checked(rerun_site, "candidate that failed\n")
+durable.write_checked(rerun_env, "PORT=8080\n")
+calls, probed = [], []
+
+
+def rerun_runner(*argv):
+    calls.append(argv)
+    return type("R", (), {"returncode": 0})()
+
+
+def dead_hub(settings):
+    probed.append(settings)
+    raise ValueError("irate-box.service is failed")
+
+
+old_system, old_health, old_argv = nginx_front.system, nginx_front.health, sys.argv
+nginx_front.system, nginx_front.health = rerun_runner, dead_hub
+try:
+    sys.argv = ["nginx_front", "begin", str(tx_rerun), str(rerun_site), str(rerun_env)]
+    try:
+        nginx_front.main()
+        rerun_error = None
+    except ValueError as exc:
+        rerun_error = str(exc)
+finally:
+    nginx_front.system, nginx_front.health, sys.argv = old_system, old_health, old_argv
+check(
+    "a rerun with a recovery-required journal and a dead hub: the snapshot is restored, nginx -t runs, and it prepares",
+    rerun_error is None
+    and nginx_front.transaction_state(tx_rerun)["state"] == "prepared"
+    and rerun_site.read_text() == "old site\n"
+    and rerun_env.read_text() == "PORT=80\n"
+    and ("nginx", "-t", "-q") in calls
+    and probed == [],
+    (
+        rerun_error,
+        nginx_front.transaction_state(tx_rerun),
+        rerun_site.read_text(),
+        rerun_env.read_text(),
+        calls,
+        probed,
+    ),
+)
+check(
+    "  the transaction stays private (0700 directory, no group or other access on the journal)",
+    tx_rerun.stat().st_mode & 0o077 == 0 and (tx_rerun / "journal.json").stat().st_mode & 0o077 == 0,
+    (oct(tx_rerun.stat().st_mode), oct((tx_rerun / "journal.json").stat().st_mode)),
+)
+
+# Even on a rerun, a restored front that nginx rejects is not accepted.
+bad = T / "bad"
+bad.mkdir()
+tx_bad, bad_site, bad_env = T / "tx-bad", bad / "irate-box.conf", bad / "hub.env"
+bad_site.write_text("old\n")
+bad_env.write_text("PORT=80\n")
+nginx_front.begin(tx_bad, [bad_site, bad_env])
+try:
+    nginx_front.rollback(tx_bad, runner=good_runner, probe=bad_probe)
+except ValueError:
+    pass
+
+
+def failing_nginx(*argv):
+    return type("R", (), {"returncode": 1 if argv[:2] == ("nginx", "-t") else 0})()
+
+
+nginx_front.system, nginx_front.health, old_argv = failing_nginx, dead_hub, sys.argv
+try:
+    sys.argv = ["nginx_front", "begin", str(tx_bad), str(bad_site), str(bad_env)]
+    try:
+        nginx_front.main()
+    except ValueError as exc:
+        refused_rerun = "console recovery" in str(exc)
+    else:
+        refused_rerun = False
+finally:
+    nginx_front.system, nginx_front.health, sys.argv = old_system, old_health, old_argv
+check(
+    "  a rerun still refuses a restored front that nginx -t rejects, leaving console recovery",
+    refused_rerun and nginx_front.transaction_state(tx_bad)["state"] == "recovery-required",
+    (refused_rerun, nginx_front.transaction_state(tx_bad)["state"]),
+)
+
 inst = (REPO / "install.sh").read_text()
 check("install.sh has the write-if-changed helper", "write_if_changed() {" in inst and 'cmp -s "$tmp" "$path"' in inst)
 for call in (

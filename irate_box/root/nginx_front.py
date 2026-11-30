@@ -401,7 +401,7 @@ def rollback(directory, runner=system, probe=health):
         operation = "reload-or-restart" if data.get("was_running") is not False else "stop"
         if runner("systemctl", operation, "nginx").returncode:
             raise ValueError("The restored nginx service could not be activated")
-        if data.get("was_running") is not False and had_hub:
+        if probe is not None and data.get("was_running") is not False and had_hub:
             probe(data["previous_values"])
     except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
         _journal(directory, dict(data, state="recovery-required"))
@@ -567,7 +567,11 @@ def main():
         with front_lock():
             directory = Path(args[0])
             if (directory / "journal.json").exists():
-                rollback(directory)
+                # A rerun clears a failed transaction before preparing a new front. The snapshot and
+                # nginx are restored and checked; the hub probe belongs to the forward path, not this
+                # recovery: the hub may be down from the failure that left the journal, and the
+                # installer starts it later.
+                rollback(directory, runner=system, probe=None)
             begin(directory, args[1:], runner=system)
     elif command == "rollback" and len(args) == 1:
         with front_lock():
