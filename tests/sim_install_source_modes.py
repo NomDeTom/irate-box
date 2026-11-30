@@ -81,7 +81,7 @@ def test_src(as_root):
     T = Path(tempfile.mkdtemp(prefix="src-modes-"))
     src = T / "src"
     src.mkdir()
-    victim = source_tree(src)
+    source_tree(src)
     code = T / "code"
     code.mkdir()
     code.chmod(0o700)  # an installed tree left at the source's old mode
