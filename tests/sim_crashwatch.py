@@ -1006,6 +1006,64 @@ check(
     (SYS / "class/rfkill/rfkill0/soft").read_text() == "0" and "switching the chip's power failed" in said,
     said,
 )
+
+
+# A chip that has left the bus: the board's known power line, from POWER_LINES (not the USB id, which is gone),
+# is switched before any reset of the hub it hangs off.
+def fake_lyra_gone(model="Luckfox Lyra Zero W"):
+    fake_lyra(model)
+    shutil.rmtree(SYS / "bus/usb/devices/1-1.1", ignore_errors=True)
+    shutil.rmtree(SYS / "class/net/wlan0", ignore_errors=True)
+    put(radio.AP_RECORD, json.dumps({"up": False}))
+
+
+seen = []
+
+
+def gone_sleep(seconds):
+    if seconds == radio.POWER_OFF:
+        seen.append((SYS / "class/rfkill/rfkill0/soft").read_text())
+        (SYS / "class/net/wlan0").mkdir(parents=True, exist_ok=True)
+
+
+fake_lyra_gone()
+back, said = radio.power_cycle("wlan0", "1-1.1", run=frun, sleep=gone_sleep, wait=1)
+check(
+    "a radio gone from the bus on a board with a known power line: the chip's power off and on, and it is back",
+    back
+    and seen == ["1"]
+    and (SYS / "class/rfkill/rfkill0/soft").read_text() == "0"
+    and "power switched off and on again (rfkill0); wlan0 is back." in said,
+    (back, seen, said),
+)
+seen = []
+
+
+def gone_sleep_noback(seconds):
+    if seconds == radio.POWER_OFF:
+        seen.append((SYS / "class/rfkill/rfkill0/soft").read_text())
+
+
+fake_lyra_gone()
+back, said = radio.power_cycle("wlan0", "1-1.1", run=frun, sleep=gone_sleep_noback, wait=1)
+check(
+    "  not back: said so, its power on again, and nothing else tried",
+    back is False
+    and seen == ["1"]
+    and (SYS / "class/rfkill/rfkill0/soft").read_text() == "0"
+    and "did not return" in said,
+    (back, seen, said),
+)
+fake_lyra_gone(model="Raspberry Pi 3 Model B Plus Rev 1.3")
+back, said = radio.power_cycle("wlan0", "1-1.1", run=frun, sleep=lambda s: None, wait=1)
+check(
+    "  another board with no known power line: nothing switched",
+    back is False and said is None and (SYS / "class/rfkill/rfkill0/soft").read_text().strip() == "0",
+    (back, said),
+)
+fake_lyra_gone()
+back, said = radio.power_cycle("wlan0", None, run=frun, sleep=lambda s: None, wait=1)
+check("  no USB port known: nothing switched", back is False and said is None, (back, said))
 shutil.rmtree(SYS / "firmware", ignore_errors=True)
 radio._port_reset = real_port_reset
 # The driver loaded again by its module file's name: DKMS installs aic8800_fdrv as aic8800_fdrv_usb.ko.

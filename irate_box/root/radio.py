@@ -11,7 +11,9 @@ stopped around it, each of these until the radio is back. A USB radio:
      again and loads the firmware afresh)
   2. on a board whose chip has a power line software can switch (CHIP_POWER: the Luckfox Lyra
      Zero W's), the chip's power off for 5 s and on again: the one way here that reaches a chip
-     a stall has left stuck, since the ways around it leave it powered
+     a stall has left stuck, since the ways around it leave it powered. A chip that has left the
+     bus is switched first (power_cycle), before any reset of the hub it hangs off: for that case
+     the board's line comes from POWER_LINES (root/rfkill.py), never from a guess at its USB id
   3. the USB device unbound and bound again (its parent hub's when the device itself has gone)
   4. the USB device's `authorized` set to 0, then 1
 
@@ -203,15 +205,28 @@ def driver_reset(run=_run, driver=None):
     return (f"journal:{at}", max(up - at, 0.0))
 
 
-def _power_switch(port):
-    """The rfkill switch on the power line of the WiFi chip at USB port, on a board known to have one."""
+def _power_switch(port, gone=False):
+    """The rfkill switch on the power line of the WiFi chip at USB port, on a board known to have one.
+    With gone, the chip has left the bus: the board's known line (rfkill.POWER_LINES), never a guess."""
+    if not port or not PORT_RE.fullmatch(port):
+        return None
     try:
         model = (SYS / "firmware/devicetree/base/model").read_text().rstrip("\x00\n")
-        dev = SYS / "bus/usb/devices" / port
-        usb_id = f"{(dev / 'idVendor').read_text().strip()}:{(dev / 'idProduct').read_text().strip()}"
     except (OSError, TypeError):
         return None
-    name = CHIP_POWER.get((model, usb_id))
+    dev = SYS / "bus/usb/devices" / port
+    if (dev / "idVendor").exists():
+        try:
+            usb_id = f"{(dev / 'idVendor').read_text().strip()}:{(dev / 'idProduct').read_text().strip()}"
+        except OSError:
+            return None
+        name = CHIP_POWER.get((model, usb_id))
+    elif gone:
+        from irate_box.root.rfkill import POWER_LINES
+
+        name = POWER_LINES.get(model)
+    else:
+        return None
     for switch in sorted((SYS / "class/rfkill").glob("rfkill*")) if name else []:
         try:
             if (switch / "name").read_text().strip() == name:
@@ -316,6 +331,31 @@ def restore_hotspot(run=_run, sleep=time.sleep):
     code, out = run("systemctl", "start", AP_UNIT, timeout=120)
     after = f" (after {waited} s for the WiFi link to finish joining)" if waited else ""
     return f"The hotspot started again{after}." if code == 0 else f"The hotspot did not start again: {out[-160:]}"
+
+
+def power_cycle(iface, port=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
+    """For a radio that has left the bus: the board's known WiFi-chip power line off for POWER_OFF s and on
+    again, then wait up to `wait` s for the radio to re-enumerate. (back, said); (False, None) when the board
+    has no known power line, so nothing was switched."""
+    switch = _power_switch(port, gone=True)
+    if switch is None:
+        return False, None
+    try:
+        (switch / "soft").write_text("1")
+        try:
+            sleep(POWER_OFF)
+        finally:  # never left off: systemd-rfkill saves a block and puts it back at every boot
+            (switch / "soft").write_text("0")
+    except OSError as exc:
+        return False, f"Switching the chip's power failed ({exc})."
+    back = _back(iface, wait, sleep, port)
+    said = f"The chip's power switched off and on again ({switch.name}); " + (
+        f"{iface} is back." if back else f"{iface} did not return."
+    )
+    if back:
+        hs = restore_hotspot(run, sleep)
+        said += f" {hs}" if hs else ""
+    return back, said
 
 
 def reset(iface, port=None, driver=None, product=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
