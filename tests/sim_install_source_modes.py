@@ -71,6 +71,12 @@ check(
     and '[ ! -L "$src" ]' in kit_apps_block,
     (apps_block, room_block, kit_apps_block),
 )
+check(
+    "install.sh also strips set-id bits from the two digest-pinned bundles",
+    'find "$APPS/.esp-web-tools.new" -perm /6000 -exec chmod ug-s {} +' in INST
+    and 'find "$APPS/.freeocd.new" -perm /6000 -exec chmod ug-s {} +' in INST,
+    INST,
+)
 
 
 def source_tree(root):

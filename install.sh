@@ -1637,6 +1637,7 @@ if [ "$(cat "$APPS/esp-web-tools/VERSION" 2>/dev/null)" != "$EWT_VERSION" ]; the
 		echo "$EWT_VERSION" >"$APPS/.esp-web-tools.new/VERSION"
 		chown -R root:root "$APPS/.esp-web-tools.new"
 		chmod -R u=rwX,go=rX "$APPS/.esp-web-tools.new"
+		find "$APPS/.esp-web-tools.new" -perm /6000 -exec chmod ug-s {} +
 		rm -rf "${APPS:?}/esp-web-tools"
 		mv "$APPS/.esp-web-tools.new" "$APPS/esp-web-tools"
 		say "ESP Web Tools $EWT_VERSION, for the web flasher"
@@ -1662,6 +1663,7 @@ if [ "$(cat "$APPS/freeocd/VERSION" 2>/dev/null)" != "$FOCD_VERSION" ]; then
 		echo "$FOCD_VERSION" >"$APPS/.freeocd.new/VERSION"
 		chown -R root:root "$APPS/.freeocd.new"
 		chmod -R u=rwX,go=rX "$APPS/.freeocd.new"
+		find "$APPS/.freeocd.new" -perm /6000 -exec chmod ug-s {} +
 		rm -rf "${APPS:?}/freeocd"
 		mv "$APPS/.freeocd.new" "$APPS/freeocd"
 		say "FreeOCD $FOCD_VERSION, for the flashing tools"
