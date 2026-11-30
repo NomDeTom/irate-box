@@ -36,6 +36,10 @@ kit_start = '\tif git -C "$here" rev-parse >/dev/null 2>&1; then\n'
 kit_block = kit_start + between(kit_start, '\techo "    irate-box $ver"\n')
 apps_start = 'if [ -n "$APPS_SRC" ]; then\n'
 apps_block = apps_start + between(apps_start, "\n# The light web flasher")
+room_start = '\tif [ -f "${APPS_SRC:-/nonexistent}/room/dist/index.js" ]; then\n'
+room_block = room_start + between(room_start, "\n\t# Without the relay there is nothing to run.")
+kit_apps_start = "\tfor app in draw mermaid svg serial tools room flasher; do\n"
+kit_apps_block = kit_apps_start + between(kit_apps_start, '\techo "==> Release downloads for: $BUNDLE_ARCHS"\n')
 
 check(
     "install.sh normalises the code directory after every creation path, without following .git",
@@ -59,6 +63,13 @@ check(
     and 'chmod -R u=rwX,go=rX "$kit/apps/$app"' in INST
     and 'find "$kit/apps/$app" -perm /6000 -exec chmod ug-s {} +' in INST,
     apps_block,
+)
+check(
+    "install.sh refuses a symlinked top-level --apps, room or kit app source before any recursive chown or chmod",
+    '[ ! -L "$APPS_SRC/$app" ]' in apps_block
+    and '[ ! -L "$APPS_SRC/room" ]' in room_block
+    and '[ ! -L "$src" ]' in kit_apps_block,
+    (apps_block, room_block, kit_apps_block),
 )
 
 
@@ -253,6 +264,81 @@ def test_apps(as_root):
     )
 
 
+def symlinked_source(T, name, files):
+    outside = T / f"outside-{name}"
+    outside.mkdir()
+    for rel, mode in files.items():
+        path = outside / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n")
+        path.chmod(mode)
+    outside.chmod(0o777)
+    apps_src = T / "apps-src"
+    apps_src.mkdir()
+    (apps_src / name).symlink_to(outside)
+    return apps_src, outside
+
+
+def test_apps_symlink(as_root):
+    T = Path(tempfile.mkdtemp(prefix="apps-link-"))
+    apps_src, outside = symlinked_source(T, "draw", {"index.html": 0o666})
+    apmdir = T / "apps"
+    apmdir.mkdir()
+    script = f'say() {{ :; }}\ndie() {{ echo "$*" >&2; exit 1; }}\nAPPS_SRC={apps_src}\nAPPS={apmdir}\n{apps_block}'
+    out = run_block(script, as_root)
+    check(
+        "a symlinked --apps source is refused, names the path, and leaves the outside directory and file alone",
+        out.returncode != 0
+        and str(apps_src / "draw") in out.stderr
+        and mode(outside) == 0o777
+        and mode(outside / "index.html") == 0o666
+        and not (apmdir / "draw").exists(),
+        (out.returncode, out.stderr, shown(outside), shown(outside / "index.html"), shown(apmdir / "draw")),
+    )
+
+
+def test_room_symlink(as_root):
+    T = Path(tempfile.mkdtemp(prefix="room-link-"))
+    apps_src, outside = symlinked_source(T, "room", {"dist/index.js": 0o666})
+    room = T / "room"
+    script = f'say() {{ :; }}\ndie() {{ echo "$*" >&2; exit 1; }}\nAPPS_SRC={apps_src}\nROOM={room}\n{room_block}'
+    out = run_block(script, as_root)
+    check(
+        "a symlinked room source is refused, names the path, and leaves the outside directory and file alone",
+        out.returncode != 0
+        and str(apps_src / "room") in out.stderr
+        and mode(outside) == 0o777
+        and mode(outside / "dist" / "index.js") == 0o666
+        and not room.exists(),
+        (out.returncode, out.stderr, shown(outside), shown(outside / "dist" / "index.js"), shown(room)),
+    )
+
+
+def test_kit_app_symlink(as_root):
+    T = Path(tempfile.mkdtemp(prefix="kit-link-"))
+    apps_src, outside = symlinked_source(T, "draw", {"index.html": 0o666})
+    kit = T / "kit"
+    (kit / "apps").mkdir(parents=True)
+    here = T / "here"
+    here.mkdir()
+    tmp = T / "tmp"
+    tmp.mkdir()
+    script = (
+        f'say() {{ :; }}\ndie() {{ echo "$*" >&2; exit 1; }}\nAPPS_SRC={apps_src}\nROOM={T / "room"}\n'
+        f"kit={kit}\nhere={here}\ntmp={tmp}\nMISSING_N=0\n{kit_apps_block}"
+    )
+    out = run_block(script, as_root)
+    check(
+        "a symlinked kit app source is refused, names the path, and leaves the outside directory and file alone",
+        out.returncode != 0
+        and str(apps_src / "draw") in out.stderr
+        and mode(outside) == 0o777
+        and mode(outside / "index.html") == 0o666
+        and not (kit / "apps" / "draw").exists(),
+        (out.returncode, out.stderr, shown(outside), shown(outside / "index.html"), shown(kit / "apps" / "draw")),
+    )
+
+
 root = can_unshare()
 if not root:
     print("note: no user namespace; the extract runs as this user and the hardening line is checked directly")
@@ -260,6 +346,9 @@ test_src(root)
 test_kit(root)
 test_clone()
 test_apps(root)
+test_apps_symlink(root)
+test_room_symlink(root)
+test_kit_app_symlink(root)
 
 print("\nfailures:", fails)
 sys.exit(1 if fails else 0)

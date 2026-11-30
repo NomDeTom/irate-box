@@ -874,6 +874,10 @@ make_bundle() {
 			src="$ROOM"
 		elif [ -n "$APPS_SRC" ] && [ -d "$APPS_SRC/$app" ]; then src="$APPS_SRC/$app"; fi
 		if [ -n "$src" ]; then
+			# A link at the top of the source would be copied as a link, and the recursive chmod that
+			# follows would change the modes of whatever it points at, outside the kit.
+			[ ! -L "$src" ] ||
+				die "$src is a symlink. The installer will not copy $app into the offline kit from a link, because the recursive permission changes that follow would reach outside it."
 			rm -rf "${kit:?}/apps/$app"
 			install -d "$kit/apps"
 			cp -a "$src" "$kit/apps/$app"
@@ -1015,6 +1019,9 @@ make_bundle() {
 		fi
 		for repo in "$here"/git/public/*.git "$here"/git/private/*.git; do
 			[ -d "$repo" ] || continue
+			# A link would be copied as a link, and the chown that follows would change the owner of
+			# whatever it points at, outside the kit's git folder.
+			[ ! -L "$repo" ] || { echo "    $repo is a symlink. Not copied."; continue; }
 			dest="/var/lib/hub/git/$(basename "$(dirname "$repo")")/$(basename "$repo")"
 			if [ -e "$dest" ]; then echo "    $dest already exists. Not replaced."; continue; fi
 			cp -a "$repo" "$dest" && chown -R hub:hub "$dest" && echo "    git: $dest"
@@ -1597,6 +1604,10 @@ fi
 # --- static apps -----------------------------------------------------------------
 if [ -n "$APPS_SRC" ]; then
 	for app in mermaid draw svg tools serial flasher; do
+		# A link at the top of the source would be copied as a link, and the recursive chown and chmod
+		# that follow would change ownership and modes of whatever it points at, outside the app tree.
+		[ ! -L "$APPS_SRC/$app" ] ||
+			die "$APPS_SRC/$app is a symlink. The installer will not install $app from a link, because the recursive ownership and permission changes that follow would reach outside it."
 		[ -d "$APPS_SRC/$app" ] || continue
 		say "Installing $app from $APPS_SRC/$app"
 		rm -rf "${APPS:?}/$app"
@@ -2970,6 +2981,10 @@ fi
 # here. Measured on a Luckfox Lyra: ~8 MB anon idle, ~19 MB with twelve busy clients.
 if [ "$WITH_COLLAB" = 1 ]; then
 	if [ -f "${APPS_SRC:-/nonexistent}/room/dist/index.js" ]; then
+		# A link at the top of the source would be copied as a link, and the recursive chown and chmod
+		# that follow would change ownership and modes of whatever it points at, outside the relay.
+		[ ! -L "$APPS_SRC/room" ] ||
+			die "$APPS_SRC/room is a symlink. The installer will not install the collaboration relay from a link, because the recursive ownership and permission changes that follow would reach outside it."
 		say "Installing the collaboration relay from $APPS_SRC/room"
 		rm -rf "${ROOM:?}"
 		install -d -m 755 "$(dirname "$ROOM")"
