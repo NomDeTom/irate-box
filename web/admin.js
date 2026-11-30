@@ -7312,6 +7312,7 @@ const net = {
   watchRows: document.getElementById("up-watch-rows"),
   watchNew: document.getElementById("up-watchnew"),
   boxSteps: document.getElementById("up-boxsteps"),
+  rebootKind: document.getElementById("up-rebootkind"),
   cable: document.getElementById("up-cable"),
   cableReach: document.getElementById("up-cablereach"),
   custom: document.getElementById("up-custom"),
@@ -7396,6 +7397,7 @@ const upPick = {
   reach: "reboot",
   guests: "protect",
   on_wedge: "ladder",
+  reboot_kind: "hardware",
   retry: "steady",
   give_up: "never",
   sensitivity: 3,
@@ -7412,6 +7414,7 @@ const UP_GROUPS = [
   ["reach", "reach"],
   ["guests", "guests"],
   ["wedge", "on_wedge"],
+  ["rebootKind", "reboot_kind"],
   ["retry", "retry"],
   ["giveUp", "give_up"],
   ["roaming", "roaming"],
@@ -7566,6 +7569,7 @@ function upPreset(pick, levels) {
   if (levels.retry && pick.retry in levels.retry)
     eff.max_repeat = levels.retry[pick.retry];
   eff.on_wedge = pick.on_wedge;
+  eff.reboot_kind = pick.reboot_kind;
   eff.give_up = levels.give_up ? levels.give_up[pick.give_up] : null;
   if (!("reconnect" in eff.steps)) eff.repeat = 0;
   return eff;
@@ -7709,6 +7713,17 @@ const WEDGE_WORDS = {
     "The same as the previous option. The box also reboots if the radio does not return 3 minutes after the reset. This applies only if the maximum action includes a reboot. The reboot limits still apply: a maximum per day, and no reboot during a build or an update.",
   ],
 };
+// How the reboot step restarts the box, where a stuck device can hold an orderly shutdown.
+const REBOOT_WORDS = {
+  hardware: [
+    "Immediate reset",
+    "The box syncs its filesystems, then resets at once without an orderly shutdown. A device stuck on the bus cannot hold this reset. Anything not yet written is lost.",
+  ],
+  soft: [
+    "Orderly reboot",
+    "The box runs its usual shutdown first. If a stuck device holds the shutdown, the hardware watchdog restarts the box after five minutes where it is armed.",
+  ],
+};
 // The network at fault rather than the radio: reconnecting is all that helps, as often and for as long as chosen.
 const RETRY_WORDS = {
   eager: [
@@ -7803,7 +7818,12 @@ function willText(eff) {
       ? "A failed radio is reset at once. The box reboots if the radio is not back 3 minutes later."
       : eff.on_wedge === "radio"
         ? "A failed radio is reset at once."
-        : "A failed radio goes through the recovery steps like any outage.")
+        : "A failed radio goes through the recovery steps like any outage.") +
+    ("reboot" in (eff.steps || {})
+      ? eff.reboot_kind === "soft"
+        ? " If it reboots, it shuts down in order first; the hardware watchdog restarts it if that shutdown hangs."
+        : " If it reboots, it syncs and resets at once, without an orderly shutdown."
+      : "")
   );
 }
 
@@ -7850,6 +7870,15 @@ function buildUpChoices(levels) {
       value: n,
       title: WEDGE_WORDS[n][0],
       desc: WEDGE_WORDS[n][1],
+    })),
+  );
+  rungs(
+    net.rebootKind,
+    "reboot_kind",
+    (levels.reboot_kind || Object.keys(REBOOT_WORDS)).map((n) => ({
+      value: n,
+      title: REBOOT_WORDS[n][0],
+      desc: REBOOT_WORDS[n][1],
     })),
   );
   rungs(
