@@ -857,6 +857,10 @@ make_bundle() {
 			tar -C "$kit/irate-box" -xf -
 		ver="$(cut -d' ' -f1 "$here/VERSION" 2>/dev/null || echo unknown)"
 	fi
+	# The kit's code, like the installed code: the directory mode and no set-id bits come from the
+	# installer, not the checkout (setup.sh later hands this tree to install.sh as --src).
+	chmod 755 "$kit/irate-box"
+	find "$kit/irate-box" -perm /6000 -exec chmod ug-s {} +
 	printf '%s (offline kit, made %s)\n' "$ver" "$(date -u +%Y-%m-%d)" >"$kit/irate-box/VERSION"
 	echo "    irate-box $ver"
 	echo "==> The apps (downloaded and checked as the librarian does)"
@@ -874,6 +878,8 @@ make_bundle() {
 			install -d "$kit/apps"
 			cp -a "$src" "$kit/apps/$app"
 			rm -rf "$kit/apps/$app/.git"
+			chmod -R u=rwX,go=rX "$kit/apps/$app"
+			find "$kit/apps/$app" -perm /6000 -exec chmod ug-s {} +
 			echo "    $app: this box's installed copy ($src)"
 			continue
 		fi
@@ -1413,10 +1419,9 @@ if [ -n "$SRC" ]; then
 		--exclude=./store --exclude=./messages.json --exclude=./board.json \
 		--exclude=./clock.json --exclude=./settings.json --exclude='./tailscale.want*' --exclude='./*.code-workspace' . |
 		tar -C "$CODE" -xf -
-	# Root's alone, whatever modes the source carried (a checkout made with umask 002 would leave
-	# files group-writable): the root helper, the doctors and this script run from here.
+	# Root's alone, whatever modes the source carried: the root helper, the doctors and this script
+	# run from here.
 	chown -R root:root "$CODE"
-	chmod -R go-w "$CODE"
 elif [ -d "$CODE/.git" ]; then
 	say "Updating $CODE"
 	git -C "$CODE" pull --ff-only
@@ -1425,6 +1430,16 @@ else
 	rm -rf "$CODE"
 	git clone --depth 1 -b "$BRANCH" "$REPO" "$CODE"
 fi
+
+# Whatever path installed the code, the installed tree's modes are the installer's, never the source's
+# or the umask's: readable by the web server, writable only by root, and no set-id bit. A 0700 checkout
+# or a clone under umask 077 would otherwise hide /opt/irate-box from nginx. .git is metadata for
+# updates, not served: left alone, including any credentials its config may hold. A symlink in the
+# tree is left as it is and never followed, so a link cannot change a target outside the tree (one
+# under web/ is still served by nginx; a checkout that supplies it is trusted to mean it).
+chmod 755 "$CODE"
+find "$CODE" -path "$CODE/.git" -prune -o ! -type l -exec chmod u=rwX,go=rX {} +
+find "$CODE" -path "$CODE/.git" -prune -o -perm /6000 -exec chmod ug-s {} +
 
 # --- Tailscale, as an add-on ---------------------------------------------------------------
 # Its package comes from Tailscale's own signed repository, not Debian's. It is added stopped: the
@@ -1588,8 +1603,11 @@ if [ -n "$APPS_SRC" ]; then
 		cp -a "$APPS_SRC/$app" "$APPS/$app"
 		rm -rf "$APPS/$app/.git"
 		chown -R root:root "$APPS/$app"
-		# No setuid, setgid or sticky bit from the tree it came from: these files are root's and anyone can run them.
-		chmod -R a-st "$APPS/$app"
+		# The installer's modes, not the tree's: readable by the web server, writable only by root, and
+		# no setuid, setgid or sticky bit. The recursive mode sets files and directories; set-id bits on a
+		# directory survive it, so they are stripped explicitly.
+		chmod -R u=rwX,go=rX "$APPS/$app"
+		find "$APPS/$app" -perm /6000 -exec chmod ug-s {} +
 	done
 fi
 # The light web flasher's engine (ESP Web Tools): its bundle under $APPS/esp-web-tools, kept while
@@ -2958,7 +2976,11 @@ if [ "$WITH_COLLAB" = 1 ]; then
 		cp -a "$APPS_SRC/room" "$ROOM"
 		rm -rf "$ROOM/.git"
 		chown -R root:root "$ROOM"
-		chmod -R a-st "$ROOM"
+		# The installer's modes, not the tree's: readable and traversable, writable only by root, and no
+		# setuid, setgid or sticky bit. The recursive mode sets files and directories; set-id bits on a
+		# directory survive it, so they are stripped explicitly.
+		chmod -R u=rwX,go=rX "$ROOM"
+		find "$ROOM" -perm /6000 -exec chmod ug-s {} +
 	fi
 	# Without the relay there is nothing to run. Do not leave a unit that fails at every start: say
 	# what is missing, and take away a unit an earlier run made.
