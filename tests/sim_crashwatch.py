@@ -1064,6 +1064,30 @@ check(
 fake_lyra_gone()
 back, said = radio.power_cycle("wlan0", None, run=frun, sleep=lambda s: None, wait=1)
 check("  no USB port known: nothing switched", back is False and said is None, (back, said))
+
+# The radio reset by hand (or by the radio test) with the chip gone too: the board's known power line, not the
+# parent hub it hung off, and the power switched before anything is done to that hub.
+resets.clear()
+seen = []
+fake_lyra_gone()
+said = radio.reset("wlan0", "1-1.1", "aic8800_fdrv", "AIC8800DC", run=frun, sleep=gone_sleep, wait=1)
+check(
+    "reset with the chip gone: the board's power line switched first, and the hub left alone",
+    resets == []
+    and seen == ["1"]
+    and (SYS / "class/rfkill/rfkill0/soft").read_text() == "0"
+    and "The chip's power switched off and on again (rfkill0). wlan0 is back." in said,
+    (resets, seen, said),
+)
+resets.clear()
+seen = []
+fake_lyra_gone()
+said = radio.reset("wlan0", "1-1.1", "aic8800_fdrv", "AIC8800DC", run=frun, sleep=gone_sleep_noback, wait=1)
+check(
+    "  not back: the hub it hangs off reset after the chip's power, not before",
+    resets == ["1-1"] and seen == ["1"] and said.index("power switched") < said.index("hub 1-1.1 hangs off"),
+    (resets, seen, said),
+)
 shutil.rmtree(SYS / "firmware", ignore_errors=True)
 radio._port_reset = real_port_reset
 # The driver loaded again by its module file's name: DKMS installs aic8800_fdrv as aic8800_fdrv_usb.ko.

@@ -333,6 +333,16 @@ def restore_hotspot(run=_run, sleep=time.sleep):
     return f"The hotspot started again{after}." if code == 0 else f"The hotspot did not start again: {out[-160:]}"
 
 
+def _switch_power(switch, sleep):
+    """The chip's power line off for POWER_OFF s and on again; never left off (systemd-rfkill saves a
+    block and puts it back at every boot)."""
+    (switch / "soft").write_text("1")
+    try:
+        sleep(POWER_OFF)
+    finally:
+        (switch / "soft").write_text("0")
+
+
 def power_cycle(iface, port=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
     """For a radio that has left the bus: the board's known WiFi-chip power line off for POWER_OFF s and on
     again, then wait up to `wait` s for the radio to re-enumerate. (back, said); (False, None) when the board
@@ -341,11 +351,7 @@ def power_cycle(iface, port=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
     if switch is None:
         return False, None
     try:
-        (switch / "soft").write_text("1")
-        try:
-            sleep(POWER_OFF)
-        finally:  # never left off: systemd-rfkill saves a block and puts it back at every boot
-            (switch / "soft").write_text("0")
+        _switch_power(switch, sleep)
     except OSError as exc:
         return False, f"Switching the chip's power failed ({exc})."
     back = _back(iface, wait, sleep, port)
@@ -362,34 +368,40 @@ def reset(iface, port=None, driver=None, product=None, run=_run, sleep=time.slee
     """Reset the radio behind iface (its USB port and driver as netinv.device_facts gives them).
     One line saying what was done and whether the interface came back."""
     tried = []
-    sdio = None if _usb_target(port) else _sdio_target(iface)  # looked up while the interface is still there
-    power = _power_switch(port) if _usb_target(port) == port else None  # and while the chip is still on the bus
-    onbus = None if _usb_target(port) or sdio else _bus_target(iface)
+    usb = _usb_target(port)
+    sdio = None if usb else _sdio_target(iface)  # looked up while the interface is still there
+    gone = usb is not None and usb != port  # the chip has left the bus: only the board's line can be known
+    power = _power_switch(port, gone=gone) if usb else None  # the chip's line, from its id or the board's
+    onbus = None if usb or sdio else _bus_target(iface)
     nm = run("systemctl", "is-active", "--quiet", "NetworkManager", timeout=10)[0] == 0
     if nm:
         run("systemctl", "stop", "NetworkManager", timeout=90)
     back = False
     try:
-        target = _usb_target(port)
+        target = usb
         if target:
             name = (
                 f"USB {target}"
                 + (f" ({product})" if product else "")
                 + ("" if target == port else f", the hub {port} hangs off")
             )
-            try:
-                _port_reset(target)
-                tried.append(f"{name} reset at its port")
-                back = _back(iface, wait, sleep, target)
-            except OSError as exc:
-                tried.append(f"{name}: port reset failed ({exc})")
-            if not back and power:
+            if gone and power:
                 try:
-                    (power / "soft").write_text("1")
-                    try:
-                        sleep(POWER_OFF)
-                    finally:  # never left off: systemd-rfkill saves a block and puts it back at every boot
-                        (power / "soft").write_text("0")
+                    _switch_power(power, sleep)
+                    tried.append(f"The chip's power switched off and on again ({power.name})")
+                    back = _back(iface, wait, sleep, port)
+                except OSError as exc:
+                    tried.append(f"Switching the chip's power failed ({exc})")
+            if not back:
+                try:
+                    _port_reset(target)
+                    tried.append(f"{name} reset at its port")
+                    back = _back(iface, wait, sleep, target)
+                except OSError as exc:
+                    tried.append(f"{name}: port reset failed ({exc})")
+            if not back and power and not gone:
+                try:
+                    _switch_power(power, sleep)
                     tried.append(f"{name}: the chip's power switched off and on again ({power.name})")
                     back = _back(iface, wait, sleep, target)
                 except OSError as exc:
