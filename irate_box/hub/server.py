@@ -3581,6 +3581,7 @@ UPDATE_ACTIONS = {
     "board-updates": "security-fix",
     "board-fetch": "security-fix",
     "board-hold": "security-fix",
+    "headers-repair": "security-fix",
 }
 # Terminal colour codes, in logs written before install.sh stopped sending them to files.
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")

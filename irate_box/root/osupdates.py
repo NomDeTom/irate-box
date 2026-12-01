@@ -11,10 +11,13 @@ release is a new card). Three kinds, each with its own choice:
   board      the kernel, device tree, bootloader, board package and firmware, from the board's maker
 
 The board's packages are held with `apt-mark hold` when irate-box installs, so neither a security
-update nor unattended-upgrades swaps the kernel by surprise. What this module held is recorded in
-/etc/hub/board-holds.json, so uninstall.sh releases it and a later update holds it again. A board
-update is fetched into a pool of its own (/var/cache/irate-box/board), the installed version kept
-beside it, so the update is ready offline and the old kernel is there to go back to.
+update nor unattended-upgrades swaps the kernel by surprise. The kernel's headers are one of them:
+DKMS builds every driver against the running kernel, so the headers move only with the kernel. What
+this module held is recorded in /etc/hub/board-holds.json, so uninstall.sh releases it and a later
+update holds it again. A board update is fetched into a pool of its own
+(/var/cache/irate-box/board), the installed version kept beside it, so the update is ready offline
+and the old kernel is there to go back to. A board update that moves the kernel takes its headers in
+the same apt transaction.
 
   irate-box osupdates hold-board       hold the board's packages now, and record them
   irate-box osupdates release-board    let them move again (uninstall.sh's)
@@ -34,7 +37,7 @@ import time
 from pathlib import Path
 
 from irate_box.finding import action, finding
-from irate_box.msg import M, Refused, render
+from irate_box.msg import M, Refused, render, sentences
 from irate_box.root import aptram, safeio
 
 ETC = Path(os.environ.get("HUB_ETC_DIR", "/etc/hub"))
@@ -46,16 +49,24 @@ APT_ARCHIVES = Path(os.environ.get("HUB_APT_ARCHIVES", "/var/cache/apt/archives"
 BOARD_KEEP = 2  # the version installed and the one before it, as a toolkit keeps
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "APT_LISTCHANGES_FRONTEND": "none", "LC_ALL": "C"}
 
-# The board's own packages, by what they are. The kernel's headers are left out: they are a build aid,
-# not something the next boot runs.
+# The board's own packages, by what they are. The kernel's headers move with it: DKMS builds every driver
+# against the running kernel, so holding the kernel alone lets unattended-upgrades take the headers away.
+# The names are each distribution's own: Armbian's (and mPWRD-OS's) linux-image-<branch>-<family>,
+# Raspberry Pi OS 12's linux-image-rpi-* and versioned linux-image-6.x, Raspberry Pi OS 11's
+# raspberrypi-kernel, and Debian's linux-image-<version> and -<arch> metapackage.
 BOARD = (
-    ("kernel", re.compile(r"^linux-image-")),
+    ("kernel", re.compile(r"^(?:linux-image-|raspberrypi-kernel$)")),
+    ("headers", re.compile(r"^(?:linux-headers-|raspberrypi-kernel-headers$)")),
     ("device tree", re.compile(r"^linux-dtb-")),
-    ("bootloader", re.compile(r"^(?:linux-u-boot-.+|u-boot-(?!tools$|common$|menuconfig$).+)$")),
+    (
+        "bootloader",
+        re.compile(r"^(?:linux-u-boot-.+|u-boot-(?!tools$|common$|menuconfig$).+|raspberrypi-bootloader.*)$"),
+    ),
     ("board package", re.compile(r"^armbian-bsp")),
-    ("firmware", re.compile(r"^(?:armbian-firmware|linux-firmware|firmware-)")),
+    ("firmware", re.compile(r"^(?:armbian-firmware|linux-firmware|firmware-|raspi-firmware)")),
 )
 KINDS = ("security", "os", "board")
+KERNELS = Path(os.environ.get("HUB_KERNEL_MODULES", "/lib/modules"))
 
 
 def run(*cmd, timeout=120):
@@ -156,6 +167,292 @@ def installed_board():
         return {name: version for name, version in installed_versions().items() if _board(name)}
     except OSError:
         return {}
+
+
+def running_release():
+    """The kernel the box runs: the release whose headers DKMS builds a driver against."""
+    return os.environ.get("HUB_KERNEL_RELEASE") or os.uname().release
+
+
+def headers_present(release=None):
+    """Whether the running kernel has its headers, at /lib/modules/<release>/build (DKMS's own test)."""
+    release = release or running_release()
+    try:
+        return (KERNELS / release / "build").exists()
+    except OSError:
+        return False
+
+
+def installed_header_packages():
+    """{package: version} for the installed packages that carry a kernel's headers."""
+    try:
+        return {name: version for name, version in installed_versions().items() if _kind(name) == "headers"}
+    except OSError:
+        return {}
+
+
+def _package_releases(package):
+    """The kernel releases a headers package carries, from the files dpkg says it owns."""
+    releases = set()
+    try:
+        out = run("dpkg", "-L", package, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return releases
+    if out.returncode != 0:
+        return releases
+    for line in out.stdout.splitlines():
+        m = re.fullmatch(r"/usr/src/linux-headers-([^/]+)", line)
+        if m:
+            releases.add(m[1])
+        m = re.fullmatch(r"/(?:usr/)?lib/modules/([^/]+)/build", line)
+        if m:
+            releases.add(m[1])
+    return releases
+
+
+def _deb_fields(deb):
+    """The control fields of a .deb, or None when it cannot be read."""
+    try:
+        out = run("dpkg-deb", "-f", str(deb), "Package", "Version", "Provides", "Description", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    fields = {}
+    for line in out.stdout.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip():
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def _fields_are_for(fields, release):
+    """Whether a package's control fields say it carries this kernel's headers. Armbian and newer Debian
+    provide linux-headers (= <release>) and say the release in the description; Raspberry Pi OS's versioned
+    package says it in its name; Raspberry Pi OS 11's name does not, and its kernel package's version is the test."""
+    name = fields.get("Package", "")
+    if name == f"linux-headers-{release}":
+        return True
+    for item in fields.get("Provides", "").split(","):
+        m = re.fullmatch(r"\s*linux-headers\s*\(=\s*(.+?)\s*\)\s*", item)
+        if m and m[1] == release:
+            return True
+    return re.search(rf"(?<![\w.+-]){re.escape(release)}(?![\w.+-])", fields.get("Description", "")) is not None
+
+
+def show_versions(package):
+    """[(version, fields)] for every version of a package apt's lists know, newest first."""
+    out = run("apt-cache", "show", package, timeout=120)
+    found = []
+    for stanza in out.stdout.split("\n\n"):
+        fields = {}
+        for line in stanza.splitlines():
+            if not line or line[0] in " \t":
+                continue
+            key, _, value = line.partition(":")
+            if key.strip():
+                fields[key.strip()] = value.strip()
+        if fields.get("Version"):
+            found.append((fields["Version"], fields))
+    return found
+
+
+def _archive_version(package, release):
+    """The version of a package apt's lists say carries this kernel's headers, or None."""
+    try:
+        for version, fields in show_versions(package):
+            if _fields_are_for(fields, release):
+                return version
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _local_headers_deb(release):
+    """(package, version, path) for a headers .deb already on the box that carries this kernel's headers:
+    the board's pool first, then apt's archive cache."""
+    for directory in (POOL, APT_ARCHIVES):
+        try:
+            debs = sorted(directory.glob("*.deb"))
+        except OSError:
+            continue
+        for deb in debs:
+            name = deb.name.split("_")[0]
+            if _kind(name) != "headers":
+                continue
+            fields = _deb_fields(deb)
+            if fields and _fields_are_for(fields, release):
+                return fields.get("Package") or name, fields.get("Version"), deb
+    return None
+
+
+def headers_target(release=None):
+    """(package, version, .deb or None) for the headers of a kernel release: a .deb on the box, else the
+    version the package lists say, else Raspberry Pi OS 11's, whose headers share its kernel's version.
+    None when the box and its packages have no headers for that kernel."""
+    release = release or running_release()
+    local = _local_headers_deb(release)
+    if local:
+        return local
+    installed = installed_header_packages()
+    candidates = [f"linux-headers-{release}", *sorted(installed), "raspberrypi-kernel-headers"]
+    seen = set()
+    for name in candidates:
+        if name in seen:
+            continue
+        seen.add(name)
+        version = _archive_version(name, release)
+        if version:
+            return name, version, None
+    if "raspberrypi-kernel" in installed:
+        return "raspberrypi-kernel-headers", installed["raspberrypi-kernel"], None
+    return None
+
+
+def _dkms_in_use():
+    """Whether DKMS has a module built here, or a toolkit that builds with it is installed. Without either, a
+    box that runs no out-of-tree driver has no headers and that is normal, not a fault."""
+    try:
+        said = run("dkms", "status", timeout=120)
+        if said.returncode == 0 and said.stdout.strip():
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        from irate_box.root import kits
+
+        for kit in kits.installed_state():
+            man = kits.manifest(kit) or {}
+            for package in man.get("packages", []):
+                name = package.get("name") if isinstance(package, dict) else None
+                if isinstance(name, str) and name.split(":")[0] == "dkms":
+                    return True
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        pass
+    return False
+
+
+def headers_finding():
+    """The Updates doctor's finding when the running kernel has no headers for DKMS: absent, or a package
+    for another kernel (the in-place replacement Armbian's and mPWRD-OS's headers do). Empty when fine.
+    partswatch's kernel-dkms check is the other half: a newer kernel whose driver did not build."""
+    release = running_release()
+    if headers_present(release):
+        return []
+    installed = installed_header_packages()
+    carried = {}
+    for name in sorted(installed):
+        releases = _package_releases(name)
+        if releases:
+            carried[name] = sorted(releases)
+    if carried:
+        other = sorted({r for releases in carried.values() for r in releases} - {release})
+        summary = M(
+            "osupdates.headers.mismatch",
+            "The headers installed are for {other}, not the running kernel {release}, so a driver cannot be built "
+            "or rebuilt for it.",
+            other=", ".join(other) or "another kernel",
+            release=release,
+        )
+        evidence = [f"{name} {installed[name]}: {', '.join(releases)}" for name, releases in carried.items()]
+    else:
+        if not _dkms_in_use():
+            return []
+        summary = M(
+            "osupdates.headers.missing",
+            "The running kernel {release} has no headers, so a driver cannot be built or rebuilt for it.",
+            release=release,
+        )
+        evidence = [f"no headers package owns /lib/modules/{release}/build"]
+    return [
+        finding(
+            "kernel-headers",
+            M("osupdates.headers.title", "The kernel's headers"),
+            "problem",
+            summary,
+            M(
+                "osupdates.headers.why",
+                "DKMS builds every driver against the running kernel's headers. Without them a driver, such as the "
+                "WiFi adapter's, cannot be rebuilt after an update.",
+            ),
+            M(
+                "osupdates.headers.fix",
+                "Put back the headers for the running kernel and hold them, so a board update moves them with the "
+                "kernel.",
+            ),
+            notes=[
+                M(
+                    "osupdates.headers.note",
+                    "The Updates doctor's driver check is the other half: a newer kernel whose driver did not build.",
+                )
+            ],
+            evidence=evidence,
+            release=release,
+            actions=[
+                action(
+                    "headers-repair",
+                    M("osupdates.headers.repair", "Put back the headers for {release}", release=release),
+                    M(
+                        "osupdates.headers.repair.confirm",
+                        "This installs the headers that match the running kernel and holds them with it.",
+                    ),
+                )
+            ],
+        )
+    ]
+
+
+def repair_headers(log_path=None):
+    """Put back the headers that match the running kernel and hold them with it. The .deb comes from the
+    board's pool, apt's archive cache, or the archive; an administrator's own hold is kept and not recorded."""
+    release = running_release()
+    if headers_present(release):
+        if holding_on():
+            hold_board()
+        return M("osupdates.headers.present", "The running kernel {release} has its headers already.", release=release)
+    target = headers_target(release)
+    if not target:
+        raise Refused(
+            M(
+                "osupdates.headers.no-source",
+                "No .deb on this box and no version in its packages has the headers for the running kernel {release}.",
+                release=release,
+            )
+        )
+    name, version, deb = target
+    was_held = name in showhold()
+    if was_held:
+        _apt_mark("unhold", [name])
+    try:
+        if deb:
+            argv = ["dpkg", "-i", str(deb)]
+            out = run(*argv, timeout=600)
+        else:
+            argv = ["apt-get", "install", "-y", "--allow-downgrades", "--no-remove", f"{name}={version}"]
+            out = _apt(argv, 900)
+    finally:
+        if was_held:
+            _apt_mark("hold", [name])
+    if log_path:
+        with safeio.open_new(log_path) as log:
+            _log_write(log, "$ " + " ".join(argv) + "\n\n")
+            _log_write(log, (out.stdout or "") + (out.stderr or "") + "\n")
+    if not headers_present(release):
+        raise Refused(
+            M(
+                "osupdates.headers.repair.failed",
+                "The headers for the running kernel {release} were not put back. apt stopped with exit code {code}.",
+                release=release,
+                code=out.returncode,
+            )
+        )
+    if holding_on():
+        hold_board()
+    return M(
+        "osupdates.headers.repaired",
+        "The box put back the headers for the running kernel {release} and holds them with the kernel.",
+        release=release,
+    )
 
 
 def hold_board():
@@ -269,19 +566,102 @@ def _log_write(log, text):
     log.flush()
 
 
+def _headers_counterpart(package):
+    """The headers package that belongs to a kernel package: Armbian's and Debian's same suffix, or Raspberry
+    Pi OS 11's own name. None for a package that is not a kernel."""
+    if package == "raspberrypi-kernel":
+        return "raspberrypi-kernel-headers"
+    if package.startswith("linux-image-"):
+        return "linux-headers-" + package[len("linux-image-") :]
+    return None
+
+
+def _known_package(name):
+    """Whether this box's package lists have a package by that name."""
+    try:
+        out = run("apt-cache", "show", "--no-all-versions", name, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and bool(out.stdout.strip())
+
+
+def _kernel_counterpart(headers):
+    """The kernel package a headers package belongs to, or None."""
+    if headers == "raspberrypi-kernel-headers":
+        return "raspberrypi-kernel"
+    if headers.startswith("linux-headers-"):
+        return "linux-image-" + headers[len("linux-headers-") :]
+    return None
+
+
+def _with_headers(packages):
+    """The packages to move together, with each moving kernel's headers beside it. A headers package that is
+    held may not appear in apt's list of what waits; naming it here keeps the two in one transaction. A kernel
+    the administrator froze outside irate-box does not move, so its headers are not added either."""
+    out = list(dict.fromkeys(packages))
+    try:
+        installed = installed_versions()
+    except OSError:
+        installed = {}
+    admin_held = showhold() - holds()
+    for package in list(out):
+        if _kind(package) != "kernel" or package in admin_held:
+            continue
+        counterpart = _headers_counterpart(package)
+        if not counterpart or counterpart in out:
+            continue
+        if counterpart in installed or _known_package(counterpart):
+            out.append(counterpart)
+    return out
+
+
+def _kept_back(packages):
+    """What a board update left alone because the administrator holds it."""
+    return M(
+        "osupdates.kept-back",
+        {
+            "one": "The box kept {names} back: the administrator holds it.",
+            "other": "The box kept {names} back: the administrator holds them.",
+        },
+        n=len(packages),
+        names=packages,
+    )
+
+
 def _take(kind, log, items, install):
     """Install or download one kind's waiting updates. The board's packages this module holds are released for this
     run and held again after; a fetch fills the box's own pool, and an install takes its files from there."""
-    packages = [item["package"] for item in items]
+    requested = [item["package"] for item in items]
+    packages = list(requested)
     if not packages:
         return M("osupdates.none", "No update of this kind is waiting.")
     board = kind == "board"
     lifted = []
     missing_previous = []
+    kept = []
     if board:
-        missing_previous = keep_current(packages)
+        admin_held = showhold() - holds()
+        packages = _with_headers(requested)
+        # A kernel the administrator froze does not move, so neither does an unheld headers package beside it.
+        frozen = {_headers_counterpart(p) for p in requested if p in admin_held}
+        packages = [p for p in packages if p not in frozen]
         if holding_on():
-            lifted = sorted(set(packages) & holds())
+            # irate-box's own holds are lifted for this transaction and put back after. An administrator's
+            # hold stays theirs: it is lifted only on a headers package that moves with a kernel that is not
+            # itself administrator-held, then put back without being recorded.
+            lifted = set(packages) & holds()
+            for header in set(packages) & admin_held:
+                if _kind(header) == "headers" and _kernel_counterpart(header) in (set(requested) - admin_held):
+                    lifted.add(header)
+            lifted = sorted(lifted)
+        # apt refuses a held package under -y, which would stop the whole transaction: leave the
+        # administrator's packages out and say so.
+        kept = sorted((set(packages) & admin_held) - set(lifted))
+        packages = [p for p in packages if p not in kept]
+        if not packages:
+            return _kept_back(kept)
+        missing_previous = keep_current(packages)
+        if lifted:
             _apt_mark("unhold", lifted)
         POOL.mkdir(parents=True, exist_ok=True)
     argv = ["apt-get", "install", "-y", "--only-upgrade", *([] if install else ["--download-only"])]
@@ -299,7 +679,8 @@ def _take(kind, log, items, install):
     finally:
         if lifted:
             _apt_mark("hold", lifted)
-            _record(set(holds()) | set(lifted), keep_fetched=_pool_versions())
+            if holds():
+                _record(holds(), keep_fetched=_pool_versions())
     if out.returncode != 0:
         raise Refused(
             M(
@@ -309,7 +690,7 @@ def _take(kind, log, items, install):
             )
         )
     if install and missing_previous:
-        return M(
+        said = M(
             "osupdates.installed.without-previous",
             {
                 "one": "The box installed {n} update. The installed version of {names} could not be kept, so going back is not ready.",
@@ -318,20 +699,23 @@ def _take(kind, log, items, install):
             n=len(packages),
             names=", ".join(missing_previous),
         )
+        return sentences(said, _kept_back(kept)) if kept else said
     if install:
-        return M(
+        said = M(
             "osupdates.installed",
             {"one": "The box installed {n} update.", "other": "The box installed {n} updates."},
             n=len(packages),
         )
-    return M(
-        "osupdates.downloaded",
-        {
-            "one": "The box downloaded {n} update. It is ready to install.",
-            "other": "The box downloaded {n} updates. They are ready to install.",
-        },
-        n=len(packages),
-    )
+    else:
+        said = M(
+            "osupdates.downloaded",
+            {
+                "one": "The box downloaded {n} update. It is ready to install.",
+                "other": "The box downloaded {n} updates. They are ready to install.",
+            },
+            n=len(packages),
+        )
+    return sentences(said, _kept_back(kept)) if kept else said
 
 
 def keep_current(packages):
@@ -663,7 +1047,11 @@ def kinds_report(simulated=None):
 
 def _kind_findings(simulated):
     found = kinds(simulated)
-    return _kind_finding("os", found["os"], simulated) + _kind_finding("board", found["board"], simulated)
+    return (
+        _kind_finding("os", found["os"], simulated)
+        + _kind_finding("board", found["board"], simulated)
+        + headers_finding()
+    )
 
 
 def kind_findings(simulated):

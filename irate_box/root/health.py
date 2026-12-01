@@ -9546,8 +9546,8 @@ def board_hold_groups():
             "label": M("hs.board-hold", "Hold the board's own packages"),
             "desc": M(
                 "hs.board-hold.desc",
-                "Keep the kernel, device tree, bootloader, board package and firmware from moving with an update. "
-                "Their own updates wait on Updates, so a security update cannot swap the kernel by surprise.",
+                "Keep the kernel, its headers, device tree, bootloader, board package and firmware from moving with "
+                "an update. Their own updates wait on Updates, so a security update cannot swap the kernel by surprise.",
             ),
             "current": "off" if current == "off" else "on",
             "options": [

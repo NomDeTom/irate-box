@@ -3630,6 +3630,8 @@ def fix(choice, updates_log):
         )
     elif choice == "board-hold":
         return osupdates.hold_board()
+    elif choice == "headers-repair":
+        return osupdates.repair_headers(updates_log)
     elif choice == "apt-lists":
         return refresh_lists(updates_log)
     else:

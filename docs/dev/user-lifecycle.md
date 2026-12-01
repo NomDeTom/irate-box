@@ -17,7 +17,7 @@ The administrator is usually the person who installed the box, but does not need
 
 ## 1. Install
 
-The person installing needs a board with Armbian, mPWRD-OS (an Armbian build) or Raspberry Pi OS, and a root shell on it. There are three ways in:
+The person installing needs a board with Armbian, mPWRD-OS (an Armbian build) or Raspberry Pi OS, and a root shell on it. Raspberry Pi OS 11 (bullseye) through 13 (trixie) are covered: 11 names its kernel `raspberrypi-kernel` with `raspberrypi-kernel-headers`, and 12 and 13 use `linux-image-rpi-*` with `linux-headers-rpi-*`. irate-box holds each kernel's headers with it, because DKMS builds a driver against the kernel that is running. There are three ways in:
 
 - **`install.sh`** from a clone of the repository, with options (`--with-notes`, `--with-mqtt`, `--zim FILE` and others). Running it again upgrades in place.
 - **The Debian package**, then `sudo irate-box-setup` with the same options.

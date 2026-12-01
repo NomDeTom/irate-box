@@ -6822,6 +6822,7 @@ def security_fix(req):
         "board-fetch",
         "board-updates",
         "board-hold",
+        "headers-repair",
     ) or choice.startswith("autoupdate-set:")
     if pattern and choice.startswith("autoupdate-set:"):
         security.parse_pattern(choice.split(":", 1)[1])

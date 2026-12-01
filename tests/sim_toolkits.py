@@ -336,6 +336,23 @@ check(
     "kernel headers: the package that owns the running kernel's build folder (a vendor's)",
     kits._kernel_headers() == "linux-headers-vendor-rockchip",
 )
+
+
+answers["dpkg"] = ""
+
+
+def src_run(cmd, **kw):
+    if cmd[0] == "dpkg" and cmd[2] == f"/usr/src/linux-headers-{release}":
+        return Ran(f"linux-headers-vendor-rockchip: {cmd[2]}\n")
+    return Ran(answers.get(cmd[0], ""))
+
+
+kits.run = src_run
+check(
+    "  the /usr/src folder when the build link is gone but the headers are there",
+    kits._kernel_headers() == "linux-headers-vendor-rockchip",
+)
+kits.run = lambda cmd, **kw: Ran(answers.get(cmd[0], ""))
 answers.update(dpkg="", **{"apt-cache": "Package: x\n"})
 check(
     "  else linux-headers-<release>, when the package lists know it",
