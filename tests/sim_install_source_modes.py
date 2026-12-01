@@ -593,6 +593,41 @@ def test_setup_git_chowns_a_copy(as_root):
     )
 
 
+def test_setup_git_parent_link(as_root):
+    T = Path(tempfile.mkdtemp(prefix="setup-git-parent-link-"))
+    here = T / "here"
+    repo = here / "git" / "public" / "repo.git"
+    repo.mkdir(parents=True)
+    (repo / "HEAD").write_text("ref: refs/heads/main\n")
+    outside = outside_tree(T, "place", {"keep": 0o666})
+    block = setup_git_block.replace('dest="/var/lib/hub/git/', 'dest="${DEST_ROOT}/git/')
+    script, destroot = setup_git_script(T, block)
+    public = destroot / "git" / "public"
+    public.rmdir()
+    public.symlink_to(outside)
+    chowns = T / "chowns"
+    out = run_block(recording_chown(chowns) + script, as_root)
+    dest = destroot / "git" / "public" / "repo.git"
+    check(
+        "the kit setup.sh git loop refuses a destination parent that is a link, leaving the outside directory alone",
+        out.returncode == 0
+        and str(dest) in out.stdout
+        and not (outside / "repo.git").exists()
+        and mode(outside) == 0o777
+        and mode(outside / "keep") == 0o666
+        and public.is_symlink()
+        and not outside_targets(chowns, outside),
+        (
+            out.returncode,
+            out.stdout,
+            out.stderr,
+            (outside / "repo.git").exists(),
+            shown(outside),
+            chown_targets(chowns),
+        ),
+    )
+
+
 def test_content_import_symlink(as_root):
     T = Path(tempfile.mkdtemp(prefix="content-link-"))
     outside = outside_tree(T, "repo", {"HEAD": 0o666})
@@ -655,6 +690,39 @@ def test_content_import_chowns_a_copy(as_root):
         and all(str(dest) != t for t in targets)
         and all(under(t, stage) for t in targets),
         (out.returncode, out.stdout, out.stderr, targets, shown(dest)),
+    )
+
+
+def test_content_import_parent_link(as_root):
+    T = Path(tempfile.mkdtemp(prefix="content-parent-link-"))
+    outside = outside_tree(T, "place", {"keep": 0o666})
+    script, here, state, stage = content_import_script(T, ci_block)
+    repo = here / "git" / "public" / "repo.git"
+    repo.mkdir()
+    (repo / "HEAD").write_text("ref: refs/heads/main\n")
+    public = state / "git" / "public"
+    public.rmdir()
+    public.symlink_to(outside)
+    chowns = T / "chowns"
+    out = run_block(recording_chown(chowns) + script, as_root)
+    dest = state / "git" / "public" / "repo.git"
+    check(
+        "content-import refuses a destination parent that is a link, leaving the outside directory alone",
+        out.returncode == 0
+        and str(dest) in out.stdout
+        and not (outside / "repo.git").exists()
+        and mode(outside) == 0o777
+        and mode(outside / "keep") == 0o666
+        and public.is_symlink()
+        and not outside_targets(chowns, outside),
+        (
+            out.returncode,
+            out.stdout,
+            out.stderr,
+            (outside / "repo.git").exists(),
+            shown(outside),
+            chown_targets(chowns),
+        ),
     )
 
 
@@ -723,9 +791,11 @@ test_kit_app_link_after_copy(root)
 test_setup_git_symlink(root)
 test_setup_git_link_after_copy(root)
 test_setup_git_chowns_a_copy(root)
+test_setup_git_parent_link(root)
 test_content_import_symlink(root)
 test_content_import_link_after_copy(root)
 test_content_import_chowns_a_copy(root)
+test_content_import_parent_link(root)
 test_bundle_setid_strip(root)
 
 print("\nfailures:", fails)

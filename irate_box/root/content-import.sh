@@ -25,6 +25,8 @@ for repo in "$here"/git/public/*.git "$here"/git/private/*.git; do
 	# whatever it points at, outside the box's git folder.
 	[ ! -L "$repo" ] || { echo "git: $repo is a symlink. Not copied."; continue; }
 	dest="$state/git/$(basename "$(dirname "$repo")")/$(basename "$repo")"
+	parent="$(dirname "$dest")"
+	root="$(dirname "$parent")"
 	if [ -e "$dest" ] || [ -L "$dest" ]; then echo "git: $dest already exists. Not replaced."; continue; fi
 	if [ "$dry" = 1 ]; then echo "git: would add $dest"; continue; fi
 	# Copy into a root-owned staging folder, then rename into place: the hub owns $state/git, so
@@ -36,7 +38,23 @@ for repo in "$here"/git/public/*.git "$here"/git/private/*.git; do
 	# A source swapped for a link between the check and the copy arrives as a link.
 	if [ -L "$copy" ]; then rm -rf "$stage"; echo "git: $dest is a symlink. Not copied."; continue; fi
 	if ! chown -R hub:hub "$copy"; then rm -rf "$stage"; continue; fi
-	mkdir -p "$(dirname "$dest")"
+	# The hub owns the git folder, so it could make $parent a link to a directory of its
+	# choosing. Refuse before creating anything there, and check the resolved parent under
+	# the expected root again before the rename.
+	if [ -L "$root" ] || [ -L "$parent" ]; then
+		echo "git: $dest: its folder is a link or outside $root. Not copied."
+		rm -rf "$stage"
+		continue
+	fi
+	mkdir -p "$parent"
+	real_root="$(readlink -f "$root" 2>/dev/null)" || real_root=""
+	real_parent="$(readlink -f "$parent" 2>/dev/null)" || real_parent=""
+	if [ -L "$root" ] || [ -L "$parent" ] || [ -z "$real_parent" ] ||
+		[ "$real_parent" != "$real_root/$(basename "$parent")" ]; then
+		echo "git: $dest: its folder is a link or outside $root. Not copied."
+		rm -rf "$stage"
+		continue
+	fi
 	if [ -e "$dest" ] || [ -L "$dest" ]; then
 		echo "git: $dest already exists. Not replaced."
 		rm -rf "$stage"
