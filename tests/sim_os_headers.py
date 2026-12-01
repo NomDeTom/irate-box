@@ -55,7 +55,7 @@ class R:
 WORLD = {}
 
 
-def setup(installed, *, holds=(), dpkg_l=None, dpkg_s=None, shows=None, sim="", debs=None, dpkg_i_hook=None):
+def setup(installed, *, holds=(), dpkg_l=None, dpkg_s=None, shows=None, sim="", debs=None, dpkg_i_hook=None, dkms=""):
     WORLD.clear()
     WORLD.update(
         installed=dict(installed),
@@ -67,6 +67,7 @@ def setup(installed, *, holds=(), dpkg_l=None, dpkg_s=None, shows=None, sim="", 
         debs=debs or {},
         dpkg_i=[],
         dpkg_i_hook=dpkg_i_hook,
+        dkms=dkms,
         apt_mark=[],
         apt=[],
     )
@@ -112,6 +113,8 @@ def run(*cmd, timeout=120, **kw):
         if cmd[1] == "unhold":
             WORLD["holds"].difference_update(cmd[2:])
         return R()
+    if cmd[0] == "dkms" and cmd[1] == "status":
+        return R(out=WORLD["dkms"])
     if cmd[0] == "apt-get" and "-s" in cmd:
         return R(out=WORLD["sim"])
     return R()
@@ -236,6 +239,15 @@ try:
     check(
         "u-boot-tools and a Raspberry Pi keyring stay out of the board's hold",
         osupdates._kind("u-boot-tools") is None and osupdates._kind("raspberrypi-archive-keyring") is None,
+    )
+
+    check(
+        "a headers description matches its release as a whole token, not inside a longer neighbouring release",
+        osupdates._fields_are_for({"Package": "x", "Description": "headers 6.1.115-vendor-rockchip"}, "6.1.11") is False
+        and osupdates._fields_are_for(
+            {"Package": "x", "Description": "headers 6.1.115-vendor-rockchip"}, "6.1.115-vendor-rockchip"
+        )
+        is True,
     )
 
     # The bench Pi: the kernel's metapackages are held but the headers' were not, so the headers could move alone.
@@ -388,6 +400,76 @@ try:
         (said, WORLD["apt"][-1]),
     )
 
+    # The administrator froze the kernel outside irate-box: the board update leaves the kernel and its headers alone.
+    setup(
+        ARMBIAN_INSTALLED,
+        holds={"linux-image-vendor-rockchip"},
+        shows={"linux-headers-vendor-rockchip": ARMBIAN_SHOW},
+        sim="Inst linux-image-vendor-rockchip (26.11.4 armhf [armbian]) []\n",
+    )
+    modules_for("6.1.115-vendor-rockchip")
+    with_headers("6.1.115-vendor-rockchip")
+    said = osupdates.install_kind("board", T / "update.log")
+    unheld = {tuple(c[2:]) for c in WORLD["apt_mark"] if c[:2] == ["apt-mark", "unhold"]}
+    check(
+        "an administrator-held kernel: the board update leaves it and its headers alone",
+        said["id"] == "osupdates.installed"
+        and "linux-headers-vendor-rockchip" not in WORLD["apt"][-1]
+        and ("linux-image-vendor-rockchip",) not in unheld
+        and "linux-image-vendor-rockchip" in WORLD["holds"],
+        (said, WORLD["apt"][-1], unheld),
+    )
+
+    # An administrator hold on a bootloader or firmware is theirs too, and is not lifted by a board update.
+    setup(
+        ARMBIAN_INSTALLED,
+        holds={"linux-u-boot-luckfox-lyra-zero-w-vendor"},
+        shows={"linux-headers-vendor-rockchip": ARMBIAN_SHOW},
+        sim=(
+            "Inst linux-image-vendor-rockchip (26.11.4 armhf [armbian]) []\n"
+            "Inst linux-u-boot-luckfox-lyra-zero-w-vendor (26.11.4 armhf [armbian]) []\n"
+        ),
+    )
+    modules_for("6.1.115-vendor-rockchip")
+    with_headers("6.1.115-vendor-rockchip")
+    (ETC / "board-holds.json").write_text(json.dumps({"packages": ["linux-image-vendor-rockchip"]}))
+    said = osupdates.install_kind("board", T / "update.log")
+    lifted = set()
+    for c in WORLD["apt_mark"]:
+        if c[:2] == ["apt-mark", "unhold"]:
+            lifted.update(c[2:])
+    check(
+        "an administrator-held bootloader is not lifted by a board update",
+        said["id"] == "osupdates.installed"
+        and "linux-u-boot-luckfox-lyra-zero-w-vendor" not in lifted
+        and "linux-u-boot-luckfox-lyra-zero-w-vendor" in WORLD["holds"]
+        and "linux-image-vendor-rockchip" in lifted,
+        (said, lifted, WORLD["apt_mark"]),
+    )
+
+    # The administrator held only the headers (lyra-tft's state): the kernel and its headers still move together,
+    # and the headers hold is put back afterwards without being recorded as irate-box's.
+    setup(
+        ARMBIAN_INSTALLED,
+        holds={"linux-headers-vendor-rockchip"},
+        shows={"linux-headers-vendor-rockchip": ARMBIAN_SHOW},
+        sim="Inst linux-image-vendor-rockchip (26.11.4 armhf [armbian]) []\n",
+    )
+    modules_for("6.1.115-vendor-rockchip")
+    with_headers("6.1.115-vendor-rockchip")
+    said = osupdates.install_kind("board", T / "update.log")
+    check(
+        "an administrator-held headers package moves with the kernel and is held again, not recorded",
+        said["id"] == "osupdates.installed"
+        and "linux-image-vendor-rockchip" in WORLD["apt"][-1]
+        and "linux-headers-vendor-rockchip" in WORLD["apt"][-1]
+        and ["apt-mark", "unhold", "linux-headers-vendor-rockchip"] in WORLD["apt_mark"]
+        and ["apt-mark", "hold", "linux-headers-vendor-rockchip"] in WORLD["apt_mark"]
+        and "linux-headers-vendor-rockchip" in WORLD["holds"]
+        and "linux-headers-vendor-rockchip" not in osupdates.holds(),
+        (said, WORLD["apt"][-1], WORLD["apt_mark"], osupdates.holds()),
+    )
+
     # Raspberry Pi OS 11's own names, a kernel update taking the headers with it.
     setup(
         {
@@ -433,6 +515,26 @@ try:
         and found["kernel-headers"]["status"] == "problem"
         and "osupdates.headers.mismatch" in msg_ids(found["kernel-headers"])
         and [a["choice"] for a in found["kernel-headers"]["actions"]] == ["headers-repair"],
+        found,
+    )
+
+    # No DKMS use: a box with no driver toolkit has no headers, and that is normal.
+    setup({"linux-image-vendor-rockchip": "26.05.0-trunk"})
+    modules_for("6.1.115-vendor-rockchip")
+    check(
+        "no headers and no DKMS use: no finding",
+        osupdates.headers_finding() == [],
+        osupdates.headers_finding(),
+    )
+    setup(
+        {"linux-image-vendor-rockchip": "26.05.0-trunk"},
+        dkms="aic8800/1.0, 6.1.115-vendor-rockchip, armv7l: installed\n",
+    )
+    modules_for("6.1.115-vendor-rockchip")
+    found = {f["id"]: f for f in osupdates.headers_finding()}
+    check(
+        "no headers but a DKMS module: the missing-headers finding",
+        "kernel-headers" in found and "osupdates.headers.missing" in msg_ids(found["kernel-headers"]),
         found,
     )
 
@@ -539,7 +641,8 @@ try:
     check(
         "with no .deb on the box, repair installs the archive's version that Provides the running kernel",
         said["id"] == "osupdates.headers.repaired"
-        and any("linux-headers-vendor-rockchip=26.8.3" in a for a in WORLD["apt"]),
+        and any("linux-headers-vendor-rockchip=26.8.3" in a for a in WORLD["apt"])
+        and any("--no-remove" in a for a in WORLD["apt"] if "install" in a),
         (said, WORLD["apt"]),
     )
 

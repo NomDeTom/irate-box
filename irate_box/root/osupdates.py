@@ -237,7 +237,7 @@ def _fields_are_for(fields, release):
         m = re.fullmatch(r"\s*linux-headers\s*\(=\s*(.+?)\s*\)\s*", item)
         if m and m[1] == release:
             return True
-    return release in fields.get("Description", "")
+    return re.search(rf"(?<![\w.+-]){re.escape(release)}(?![\w.+-])", fields.get("Description", "")) is not None
 
 
 def show_versions(package):
@@ -309,6 +309,29 @@ def headers_target(release=None):
     return None
 
 
+def _dkms_in_use():
+    """Whether DKMS has a module built here, or a toolkit that builds with it is installed. Without either, a
+    box that runs no out-of-tree driver has no headers and that is normal, not a fault."""
+    try:
+        said = run("dkms", "status", timeout=120)
+        if said.returncode == 0 and said.stdout.strip():
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        from irate_box.root import kits
+
+        for kit in kits.installed_state():
+            man = kits.manifest(kit) or {}
+            for package in man.get("packages", []):
+                name = package.get("name") if isinstance(package, dict) else None
+                if isinstance(name, str) and name.split(":")[0] == "dkms":
+                    return True
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        pass
+    return False
+
+
 def headers_finding():
     """The Updates doctor's finding when the running kernel has no headers for DKMS: absent, or a package
     for another kernel (the in-place replacement Armbian's and mPWRD-OS's headers do). Empty when fine.
@@ -333,6 +356,8 @@ def headers_finding():
         )
         evidence = [f"{name} {installed[name]}: {', '.join(releases)}" for name, releases in carried.items()]
     else:
+        if not _dkms_in_use():
+            return []
         summary = M(
             "osupdates.headers.missing",
             "The running kernel {release} has no headers, so a driver cannot be built or rebuilt for it.",
@@ -403,7 +428,7 @@ def repair_headers(log_path=None):
             argv = ["dpkg", "-i", str(deb)]
             out = run(*argv, timeout=600)
         else:
-            argv = ["apt-get", "install", "-y", "--allow-downgrades", f"{name}={version}"]
+            argv = ["apt-get", "install", "-y", "--allow-downgrades", "--no-remove", f"{name}={version}"]
             out = _apt(argv, 900)
     finally:
         if was_held:
@@ -560,16 +585,27 @@ def _known_package(name):
     return out.returncode == 0 and bool(out.stdout.strip())
 
 
+def _kernel_counterpart(headers):
+    """The kernel package a headers package belongs to, or None."""
+    if headers == "raspberrypi-kernel-headers":
+        return "raspberrypi-kernel"
+    if headers.startswith("linux-headers-"):
+        return "linux-image-" + headers[len("linux-headers-") :]
+    return None
+
+
 def _with_headers(packages):
     """The packages to move together, with each moving kernel's headers beside it. A headers package that is
-    held may not appear in apt's list of what waits; naming it here keeps the two in one transaction."""
+    held may not appear in apt's list of what waits; naming it here keeps the two in one transaction. A kernel
+    the administrator froze outside irate-box does not move, so its headers are not added either."""
     out = list(dict.fromkeys(packages))
     try:
         installed = installed_versions()
     except OSError:
         installed = {}
+    admin_held = showhold() - holds()
     for package in list(out):
-        if _kind(package) != "kernel":
+        if _kind(package) != "kernel" or package in admin_held:
             continue
         counterpart = _headers_counterpart(package)
         if not counterpart or counterpart in out:
@@ -582,19 +618,29 @@ def _with_headers(packages):
 def _take(kind, log, items, install):
     """Install or download one kind's waiting updates. The board's packages this module holds are released for this
     run and held again after; a fetch fills the box's own pool, and an install takes its files from there."""
-    packages = [item["package"] for item in items]
+    requested = [item["package"] for item in items]
+    packages = list(requested)
     if not packages:
         return M("osupdates.none", "No update of this kind is waiting.")
     board = kind == "board"
     lifted = []
     missing_previous = []
     if board:
-        packages = _with_headers(packages)
+        admin_held = showhold() - holds()
+        packages = _with_headers(requested)
+        # A kernel the administrator froze does not move, so neither does an unheld headers package beside it.
+        frozen = {_headers_counterpart(p) for p in requested if p in admin_held}
+        packages = [p for p in packages if p not in frozen]
         missing_previous = keep_current(packages)
         if holding_on():
-            # The administrator's own hold is lifted for this transaction too, and put back after: the kernel
-            # and its headers move together, and the hold stays the administrator's (it is never recorded).
-            lifted = sorted(set(packages) & (holds() | showhold()))
+            # irate-box's own holds are lifted for this transaction and put back after. An administrator's
+            # hold stays theirs: it is lifted only on a headers package that moves with a kernel that is not
+            # itself administrator-held, then put back without being recorded.
+            lifted = set(packages) & holds()
+            for header in set(packages) & admin_held:
+                if _kind(header) == "headers" and _kernel_counterpart(header) in (set(requested) - admin_held):
+                    lifted.add(header)
+            lifted = sorted(lifted)
             _apt_mark("unhold", lifted)
         POOL.mkdir(parents=True, exist_ok=True)
     argv = ["apt-get", "install", "-y", "--only-upgrade", *([] if install else ["--download-only"])]
