@@ -925,6 +925,220 @@ except ValueError:
     refused_ap0 = True
 check("  ap0 the radio's own interface with no record of its name: refused, nothing deleted", refused_ap0)
 
+# After a crash the hotspot's own ap0 can be the radio's only interface (the client link not back yet).
+# The plan names it, and the record may name wlan0 or be gone: ap0 is still ours when it carries the
+# hotspot's name, or when it is one of our AIC8800 radios' own interface left under that name, so the
+# start uses it as it is rather than refusing. Another program's ap0 is still refused, before the
+# running hotspot is taken down.
+aic = {"chip": "AIC8800DC"}
+
+
+def ap0_box(kind, ssid=None, known=None, driver=None):
+    entry = radio(lyra, "ap0", "phy0", known=known, driver=driver)
+    entry["type"] = "AP" if kind == "ap" else "managed"
+    if ssid:
+        entry["ssid"] = ssid
+    inv10 = {
+        "radios": [entry],
+        "uplink": {"iface": "eth0", "kind": "ethernet"},
+        "country": "GB",
+        "stacks": {"networkmanager": {"running": True}, "hostapd": {"installed": False}},
+    }
+    inv10["ap"] = netinv.ap_verdicts(inv10)
+    return inv10
+
+
+stale_plan = {"iface": "wlan0", "kind": "follow", "channel": 11, "backend": "networkmanager", "hotspot_iface": "ap0"}
+ap.RECORD.write_text(json.dumps({"up": True, "plan": stale_plan}))
+calls.clear()
+try:
+    adopted = ap.start(
+        fake_run,
+        ap0_box("ap", ssid=ap.DEFAULT_SSID, known=aic, driver="aic8800_fdrv"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+except (ValueError, RuntimeError) as exc:
+    adopted = {"error": str(exc)}
+check(
+    "a crash leaves the hotspot's own ap0 as the radio's only interface: the start adopts it, adds and deletes nothing",
+    adopted.get("adopted")
+    and adopted["iface"] == "ap0"
+    and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls)
+    and ["iw", "dev", "ap0", "del"] not in calls
+    and ["nmcli", "connection", "up", "irate-box-ap"] in calls,
+    (adopted, calls),
+)
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+try:
+    adopted_ns = ap.start(
+        fake_run,
+        ap0_box("ap", known=aic, driver="aic8800_fdrv"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+except (ValueError, RuntimeError) as exc:
+    adopted_ns = {"error": str(exc)}
+check(
+    "  an ap0 not started yet (no name) on our AIC8800 radio: still ours, adopted, nothing added",
+    adopted_ns.get("adopted") and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls),
+    (adopted_ns, calls),
+)
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+try:
+    adopted2 = ap.start(
+        fake_run,
+        ap0_box("managed", known=aic, driver="aic8800_fdrv"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+except (ValueError, RuntimeError) as exc:
+    adopted2 = {"error": str(exc)}
+check(
+    "  our AIC8800 radio's own interface left named ap0 with no record: adopted, nothing added",
+    adopted2.get("adopted")
+    and adopted2["iface"] == "ap0"
+    and adopted2.get("only_iface")
+    and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls),
+    (adopted2, calls),
+)
+calls.clear()
+said = ap.stop(fake_run)
+check(
+    "  off: the radio's only interface is never deleted, and its name is said to be still ap0",
+    ["iw", "dev", "ap0", "del"] not in calls and "still named ap0" in said,
+    (said, calls),
+)
+ap.RECORD.write_text(json.dumps({"up": True, "plan": stale_plan}))
+calls.clear()
+try:
+    ap.start(
+        fake_run,
+        ap0_box("ap", ssid="Somebody-Elses", known=aic, driver="aic8800_fdrv"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+    refused_foreign = False
+except ValueError:
+    refused_foreign = True
+check(
+    "  another program's ap0: refused, and the running hotspot is not taken down first",
+    refused_foreign
+    and not any(c[:3] == ["nmcli", "connection", "down"] for c in calls)
+    and ["iw", "dev", "ap0", "del"] not in calls,
+    calls,
+)
+
+# Ownership comes from what root owns, not from the hotspot's name (the hub sets it) or a stale plan:
+# another program's AP under our name, an unnamed ap0 on a radio that is not ours even with an old plan,
+# and an ap0 on a phy the plan did not choose are all refused.
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+try:
+    ap.start(
+        fake_run,
+        ap0_box("ap", ssid=ap.DEFAULT_SSID, known=None, driver="rtl88xx"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+    foreign_named = False
+except ValueError:
+    foreign_named = True
+check(
+    "  another program's AP under our hotspot name on a radio that is not ours: refused, nothing touched",
+    foreign_named and not any(c[:3] == ["nmcli", "connection", "down"] for c in calls),
+    calls,
+)
+stale_last = {"iface": "wlan0", "phy": "phy0", "kind": "follow", "channel": 11, "backend": "networkmanager"}
+ap.RECORD.write_text(json.dumps({"up": False, "last_plan": stale_last}))
+calls.clear()
+try:
+    ap.start(
+        fake_run,
+        ap0_box("ap", known=None, driver="rtl88xx"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+    foreign_unnamed = False
+except ValueError:
+    foreign_unnamed = True
+check(
+    "  an unnamed ap0 on a radio that is not ours, with a stale plan from another interface: refused",
+    foreign_unnamed and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls),
+    calls,
+)
+not_chosen = {"radios": [radio(lyra, "ap0", "phy1", known=aic, driver="aic8800_fdrv")]}
+check(
+    "  an ap0 on a phy the plan did not choose is not ours",
+    ap.ap0_is_ours(not_chosen, {"phy": "phy0", "iface": "ap0"}, ap.DEFAULT_SSID) is False,
+)
+ap.RECORD.write_text(json.dumps({"up": False, "intent": {"phy": "phy0", "added": True}}))
+calls.clear()
+try:
+    recorded = ap.start(
+        fake_run,
+        ap0_box("managed", known=None, driver="rtl88xx"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+except (ValueError, RuntimeError) as exc:
+    recorded = {"error": str(exc)}
+check(
+    "  an ap0 this box's own record says it added on that phy: adopted, whatever the radio",
+    recorded.get("adopted") and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls),
+    (recorded, calls),
+)
+seen_at_rename = []
+
+
+def record_at_rename(*cmd, **kw):
+    if cmd[:3] == ("ip", "link", "set") and "name" in cmd:
+        try:
+            seen_at_rename.append(json.loads(ap.RECORD.read_text()).get("intent", {}).get("renamed_from"))
+        except (OSError, ValueError):
+            seen_at_rename.append(None)
+    return no_second_iface(*cmd, **kw)
+
+
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+seen_at_rename.clear()
+ap.start(record_at_rename, inv8, settings, keyfile_path=T / "kf", conf_path=T / "dns.conf")
+check(
+    "  the old name is written before the radio's interface is renamed",
+    seen_at_rename == ["wlan0"],
+    seen_at_rename,
+)
+ap.stop(fake_run)
+seen_at_add = []
+
+
+def record_at_add(*cmd, **kw):
+    if cmd[:3] == ("iw", "dev", "wlan0") and "interface" in cmd and "add" in cmd:
+        try:
+            seen_at_add.append(json.loads(ap.RECORD.read_text()).get("intent", {}).get("added"))
+        except (OSError, ValueError):
+            seen_at_add.append(None)
+    return fake_run(*cmd, **kw)
+
+
+inv_add, v_add = box([radio(lyra, "wlan0", "phy0", 11)], wifi_up)
+inv_add["ap"] = v_add
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+seen_at_add.clear()
+ap.start(record_at_add, inv_add, settings, keyfile_path=T / "kf", conf_path=T / "dns.conf")
+check("  the intent is written before ap0 is added", seen_at_add == [True], seen_at_add)
+
 # The hostapd route: ap0 kept out of NetworkManager's hands, the rule written where NetworkManager is installed.
 ap.RECORD.write_text(json.dumps({"up": False}))
 ap.NM_RULES.unlink(missing_ok=True)
