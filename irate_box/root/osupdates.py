@@ -37,7 +37,7 @@ import time
 from pathlib import Path
 
 from irate_box.finding import action, finding
-from irate_box.msg import M, Refused, render
+from irate_box.msg import M, Refused, render, sentences
 from irate_box.root import aptram, safeio
 
 ETC = Path(os.environ.get("HUB_ETC_DIR", "/etc/hub"))
@@ -615,6 +615,19 @@ def _with_headers(packages):
     return out
 
 
+def _kept_back(packages):
+    """What a board update left alone because the administrator holds it."""
+    return M(
+        "osupdates.kept-back",
+        {
+            "one": "The box kept {names} back: the administrator holds it.",
+            "other": "The box kept {names} back: the administrator holds them.",
+        },
+        n=len(packages),
+        names=packages,
+    )
+
+
 def _take(kind, log, items, install):
     """Install or download one kind's waiting updates. The board's packages this module holds are released for this
     run and held again after; a fetch fills the box's own pool, and an install takes its files from there."""
@@ -625,13 +638,13 @@ def _take(kind, log, items, install):
     board = kind == "board"
     lifted = []
     missing_previous = []
+    kept = []
     if board:
         admin_held = showhold() - holds()
         packages = _with_headers(requested)
         # A kernel the administrator froze does not move, so neither does an unheld headers package beside it.
         frozen = {_headers_counterpart(p) for p in requested if p in admin_held}
         packages = [p for p in packages if p not in frozen]
-        missing_previous = keep_current(packages)
         if holding_on():
             # irate-box's own holds are lifted for this transaction and put back after. An administrator's
             # hold stays theirs: it is lifted only on a headers package that moves with a kernel that is not
@@ -641,6 +654,14 @@ def _take(kind, log, items, install):
                 if _kind(header) == "headers" and _kernel_counterpart(header) in (set(requested) - admin_held):
                     lifted.add(header)
             lifted = sorted(lifted)
+        # apt refuses a held package under -y, which would stop the whole transaction: leave the
+        # administrator's packages out and say so.
+        kept = sorted((set(packages) & admin_held) - set(lifted))
+        packages = [p for p in packages if p not in kept]
+        if not packages:
+            return _kept_back(kept)
+        missing_previous = keep_current(packages)
+        if lifted:
             _apt_mark("unhold", lifted)
         POOL.mkdir(parents=True, exist_ok=True)
     argv = ["apt-get", "install", "-y", "--only-upgrade", *([] if install else ["--download-only"])]
@@ -669,7 +690,7 @@ def _take(kind, log, items, install):
             )
         )
     if install and missing_previous:
-        return M(
+        said = M(
             "osupdates.installed.without-previous",
             {
                 "one": "The box installed {n} update. The installed version of {names} could not be kept, so going back is not ready.",
@@ -678,20 +699,23 @@ def _take(kind, log, items, install):
             n=len(packages),
             names=", ".join(missing_previous),
         )
+        return sentences(said, _kept_back(kept)) if kept else said
     if install:
-        return M(
+        said = M(
             "osupdates.installed",
             {"one": "The box installed {n} update.", "other": "The box installed {n} updates."},
             n=len(packages),
         )
-    return M(
-        "osupdates.downloaded",
-        {
-            "one": "The box downloaded {n} update. It is ready to install.",
-            "other": "The box downloaded {n} updates. They are ready to install.",
-        },
-        n=len(packages),
-    )
+    else:
+        said = M(
+            "osupdates.downloaded",
+            {
+                "one": "The box downloaded {n} update. It is ready to install.",
+                "other": "The box downloaded {n} updates. They are ready to install.",
+            },
+            n=len(packages),
+        )
+    return sentences(said, _kept_back(kept)) if kept else said
 
 
 def keep_current(packages):

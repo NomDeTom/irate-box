@@ -411,13 +411,18 @@ try:
     with_headers("6.1.115-vendor-rockchip")
     said = osupdates.install_kind("board", T / "update.log")
     unheld = {tuple(c[2:]) for c in WORLD["apt_mark"] if c[:2] == ["apt-mark", "unhold"]}
+    said_msgs = said.get("args", {}).get("all", {}).get("sentences", [said])
     check(
-        "an administrator-held kernel: the board update leaves it and its headers alone",
-        said["id"] == "osupdates.installed"
-        and "linux-headers-vendor-rockchip" not in WORLD["apt"][-1]
+        "an administrator-held kernel: the board update runs no apt and says the kernel and its headers were kept back",
+        not WORLD["apt"]
         and ("linux-image-vendor-rockchip",) not in unheld
-        and "linux-image-vendor-rockchip" in WORLD["holds"],
-        (said, WORLD["apt"][-1], unheld),
+        and "linux-image-vendor-rockchip" in WORLD["holds"]
+        and any(m.get("id") == "osupdates.kept-back" for m in said_msgs)
+        and any(
+            m.get("id") == "osupdates.kept-back" and m.get("args", {}).get("names") == ["linux-image-vendor-rockchip"]
+            for m in said_msgs
+        ),
+        (said, WORLD["apt"], unheld),
     )
 
     # An administrator hold on a bootloader or firmware is theirs too, and is not lifted by a board update.
@@ -438,13 +443,39 @@ try:
     for c in WORLD["apt_mark"]:
         if c[:2] == ["apt-mark", "unhold"]:
             lifted.update(c[2:])
+    said_msgs = said.get("args", {}).get("all", {}).get("sentences", [said])
     check(
-        "an administrator-held bootloader is not lifted by a board update",
-        said["id"] == "osupdates.installed"
+        "an administrator-held bootloader is not lifted, not given to apt, and is said kept back",
+        "linux-u-boot-luckfox-lyra-zero-w-vendor" not in WORLD["apt"][-1]
+        and "linux-image-vendor-rockchip" in WORLD["apt"][-1]
         and "linux-u-boot-luckfox-lyra-zero-w-vendor" not in lifted
         and "linux-u-boot-luckfox-lyra-zero-w-vendor" in WORLD["holds"]
-        and "linux-image-vendor-rockchip" in lifted,
-        (said, lifted, WORLD["apt_mark"]),
+        and "linux-image-vendor-rockchip" in lifted
+        and any(
+            m.get("id") == "osupdates.kept-back"
+            and "linux-u-boot-luckfox-lyra-zero-w-vendor" in m.get("args", {}).get("names", [])
+            for m in said_msgs
+        ),
+        (said, lifted, WORLD["apt_mark"], WORLD["apt"]),
+    )
+
+    # Nothing but an administrator-held package waits: no apt install at all, and the result says what was kept.
+    setup(
+        ARMBIAN_INSTALLED,
+        holds={"linux-u-boot-luckfox-lyra-zero-w-vendor"},
+        shows={"linux-headers-vendor-rockchip": ARMBIAN_SHOW},
+        sim="Inst linux-u-boot-luckfox-lyra-zero-w-vendor (26.11.4 armhf [armbian]) []\n",
+    )
+    modules_for("6.1.115-vendor-rockchip")
+    with_headers("6.1.115-vendor-rockchip")
+    before = len(WORLD["apt"])
+    said = osupdates.install_kind("board", T / "update.log")
+    check(
+        "only an administrator-held package waits: apt is not run, and the result names it",
+        said.get("id") == "osupdates.kept-back"
+        and len(WORLD["apt"]) == before
+        and said.get("args", {}).get("names") == ["linux-u-boot-luckfox-lyra-zero-w-vendor"],
+        (said, WORLD["apt"][before:]),
     )
 
     # The administrator held only the headers (lyra-tft's state): the kernel and its headers still move together,
