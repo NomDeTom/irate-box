@@ -384,9 +384,7 @@ def repair_headers(log_path=None):
     if headers_present(release):
         if holding_on():
             hold_board()
-        return M(
-            "osupdates.headers.present", "The running kernel {release} has its headers already.", release=release
-        )
+        return M("osupdates.headers.present", "The running kernel {release} has its headers already.", release=release)
     target = headers_target(release)
     if not target:
         raise Refused(
@@ -979,7 +977,11 @@ def kinds_report(simulated=None):
 
 def _kind_findings(simulated):
     found = kinds(simulated)
-    return _kind_finding("os", found["os"], simulated) + _kind_finding("board", found["board"], simulated) + headers_finding()
+    return (
+        _kind_finding("os", found["os"], simulated)
+        + _kind_finding("board", found["board"], simulated)
+        + headers_finding()
+    )
 
 
 def kind_findings(simulated):

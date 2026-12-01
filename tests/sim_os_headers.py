@@ -83,7 +83,11 @@ def run(*cmd, timeout=120, **kw):
         return R(out="\n".join(WORLD["dpkg_l"].get(cmd[2], [])) + "\n")
     if cmd[0] == "dpkg" and cmd[1] == "-S":
         owner = WORLD["dpkg_s"].get(cmd[2])
-        return R(out=f"{owner}: {cmd[2]}\n") if owner else R(1, "", f"dpkg-query: no path found matching pattern {cmd[2]}\n")
+        return (
+            R(out=f"{owner}: {cmd[2]}\n")
+            if owner
+            else R(1, "", f"dpkg-query: no path found matching pattern {cmd[2]}\n")
+        )
     if cmd[0] == "dpkg" and cmd[1] == "-i":
         WORLD["dpkg_i"].append(cmd[2])
         if WORLD["dpkg_i_hook"]:
@@ -281,7 +285,12 @@ try:
         WORLD["holds"] == {"linux-headers-vendor-rockchip", "linux-image-vendor-rockchip"}
         and WORLD["apt_mark"][-1][0:2] == ["apt-mark", "unhold"]
         and set(WORLD["apt_mark"][-1][2:])
-        == {"armbian-bsp-cli-luckfox-lyra-zero-w-vendor", "armbian-firmware", "linux-dtb-vendor-rockchip", "linux-u-boot-luckfox-lyra-zero-w-vendor"},
+        == {
+            "armbian-bsp-cli-luckfox-lyra-zero-w-vendor",
+            "armbian-firmware",
+            "linux-dtb-vendor-rockchip",
+            "linux-u-boot-luckfox-lyra-zero-w-vendor",
+        },
         (WORLD["apt_mark"][-1], WORLD["holds"]),
     )
 
