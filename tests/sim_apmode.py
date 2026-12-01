@@ -1035,6 +1035,110 @@ check(
     calls,
 )
 
+# Ownership comes from what root owns, not from the hotspot's name (the hub sets it) or a stale plan:
+# another program's AP under our name, an unnamed ap0 on a radio that is not ours even with an old plan,
+# and an ap0 on a phy the plan did not choose are all refused.
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+try:
+    ap.start(
+        fake_run,
+        ap0_box("ap", ssid=ap.DEFAULT_SSID, known=None, driver="rtl88xx"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+    foreign_named = False
+except ValueError:
+    foreign_named = True
+check(
+    "  another program's AP under our hotspot name on a radio that is not ours: refused, nothing touched",
+    foreign_named and not any(c[:3] == ["nmcli", "connection", "down"] for c in calls),
+    calls,
+)
+stale_last = {"iface": "wlan0", "phy": "phy0", "kind": "follow", "channel": 11, "backend": "networkmanager"}
+ap.RECORD.write_text(json.dumps({"up": False, "last_plan": stale_last}))
+calls.clear()
+try:
+    ap.start(
+        fake_run,
+        ap0_box("ap", known=None, driver="rtl88xx"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+    foreign_unnamed = False
+except ValueError:
+    foreign_unnamed = True
+check(
+    "  an unnamed ap0 on a radio that is not ours, with a stale plan from another interface: refused",
+    foreign_unnamed and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls),
+    calls,
+)
+not_chosen = {"radios": [radio(lyra, "ap0", "phy1", known=aic, driver="aic8800_fdrv")]}
+check(
+    "  an ap0 on a phy the plan did not choose is not ours",
+    ap.ap0_is_ours(not_chosen, {"phy": "phy0", "iface": "ap0"}, ap.DEFAULT_SSID) is False,
+)
+ap.RECORD.write_text(json.dumps({"up": False, "intent": {"phy": "phy0", "added": True}}))
+calls.clear()
+try:
+    recorded = ap.start(
+        fake_run,
+        ap0_box("managed", known=None, driver="rtl88xx"),
+        settings,
+        keyfile_path=T / "kf",
+        conf_path=T / "dns.conf",
+    )
+except (ValueError, RuntimeError) as exc:
+    recorded = {"error": str(exc)}
+check(
+    "  an ap0 this box's own record says it added on that phy: adopted, whatever the radio",
+    recorded.get("adopted") and not any(c[:4] == ["iw", "dev", "ap0", "interface"] for c in calls),
+    (recorded, calls),
+)
+seen_at_rename = []
+
+
+def record_at_rename(*cmd, **kw):
+    if cmd[:3] == ("ip", "link", "set") and "name" in cmd:
+        try:
+            seen_at_rename.append(json.loads(ap.RECORD.read_text()).get("intent", {}).get("renamed_from"))
+        except (OSError, ValueError):
+            seen_at_rename.append(None)
+    return no_second_iface(*cmd, **kw)
+
+
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+seen_at_rename.clear()
+ap.start(record_at_rename, inv8, settings, keyfile_path=T / "kf", conf_path=T / "dns.conf")
+check(
+    "  the old name is written before the radio's interface is renamed",
+    seen_at_rename == ["wlan0"],
+    seen_at_rename,
+)
+ap.stop(fake_run)
+seen_at_add = []
+
+
+def record_at_add(*cmd, **kw):
+    if cmd[:3] == ("iw", "dev", "wlan0") and "interface" in cmd and "add" in cmd:
+        try:
+            seen_at_add.append(json.loads(ap.RECORD.read_text()).get("intent", {}).get("added"))
+        except (OSError, ValueError):
+            seen_at_add.append(None)
+    return fake_run(*cmd, **kw)
+
+
+inv_add, v_add = box([radio(lyra, "wlan0", "phy0", 11)], wifi_up)
+inv_add["ap"] = v_add
+ap.RECORD.write_text(json.dumps({"up": False}))
+calls.clear()
+seen_at_add.clear()
+ap.start(record_at_add, inv_add, settings, keyfile_path=T / "kf", conf_path=T / "dns.conf")
+check("  the intent is written before ap0 is added", seen_at_add == [True], seen_at_add)
+
 # The hostapd route: ap0 kept out of NetworkManager's hands, the rule written where NetworkManager is installed.
 ap.RECORD.write_text(json.dumps({"up": False}))
 ap.NM_RULES.unlink(missing_ok=True)

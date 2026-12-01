@@ -215,24 +215,58 @@ def _radio_has_other_iface(inv, phy):
     return any(r.get("phy") == phy and r.get("iface") != SHARED_IFACE for r in inv.get("radios") or [])
 
 
-def ap0_is_ours(inv, plan, ssid, was=None):
-    """Whether an interface named ap0 on the radio this plan chose is irate-box's own: the hotspot's access
-    point (it carries the hotspot's name, or has not been given one yet and sits on our AIC8800 radio), or one
-    of our AIC8800 radios' own interface left named ap0 by the rename fallback. Another program's access point,
-    or an ap0 on another radio, is not ours."""
+def _radio_identity(radio):
+    """The root-owned facts that tell this radio from another under the same interface name: its driver, bus, USB
+    identity and port."""
+    usb = radio.get("usb") or {}
+    return {
+        "driver": radio.get("driver"),
+        "bus": radio.get("bus"),
+        "usb": usb.get("id"),
+        "port": usb.get("port") or radio.get("port"),
+    }
+
+
+def _same_radio(identity, radio):
+    """Whether a recorded identity matches this radio. A fact missing on either side does not decide."""
+    other = _radio_identity(radio)
+    return all(not value or not other.get(key) or value == other.get(key) for key, value in identity.items())
+
+
+def _planned_radio(inv, plan):
+    """The inventory entry this plan is based on: its interface, else another on its phy."""
+    radios = inv.get("radios") or []
+    return next(
+        (r for r in radios if r.get("iface") == plan.get("iface")),
+        next((r for r in radios if r.get("phy") == plan.get("phy")), None),
+    )
+
+
+def ap0_is_ours(inv, plan, ssid, record=None):
+    """Whether an interface named ap0 on the radio this plan chose is irate-box's own. Only facts root owns
+    decide it: the radio's driver, bus and USB identity, and the intent this box writes before it changes an
+    interface. An ap0 on another radio is not ours; the hotspot's name is a check, never the reason."""
     radio = next(
         (r for r in inv.get("radios") or [] if r.get("iface") == SHARED_IFACE and r.get("phy") == plan.get("phy")),
         None,
     )
     if radio is None:
         return False
-    if radio.get("type") == "AP":
-        if radio.get("ssid"):
-            return radio.get("ssid") == ssid
-        # Not started yet, so it has no name: ours when it is on our AIC8800 radio, or when the record says
-        # the hotspot was up beside a radio of its own (ap0 was the one this box added).
-        return _aic_radio(radio) or bool(was and was.get("iface") not in (None, SHARED_IFACE))
-    return _aic_radio(radio)
+    record = record or {}
+    was = record.get("intent") or record.get("plan") or record.get("last_plan") or {}
+    recorded = was.get("phy") == plan.get("phy") and bool(
+        was.get("added") or was.get("adopted") or was.get("renamed_from")
+    )
+    if recorded and was.get("identity") and not _same_radio(was["identity"], radio):
+        return False  # another device under the name this box recorded
+    made_here = recorded
+    if not (_aic_radio(radio) or made_here):
+        return False
+    if radio.get("type") == "AP" and radio.get("ssid") and radio["ssid"] != ssid and not made_here:
+        # A name is a check, not the reason: an AP on the chosen radio under another name is not ours unless
+        # this box's own record says it made ap0 here.
+        return False
+    return True
 
 
 def _names(settings, ssid=None, second_ssid=None):
@@ -487,6 +521,32 @@ def _put(path, text, mode=0o644):
     os.replace(tmp, path)
 
 
+def _write_intent(plan, old):
+    """The interface this start is about, recorded before anything changes. A panic then leaves enough for the
+    next start to know ap0 here is the box's (it added or adopted it on this phy, for this radio), not a
+    stranger's. The old record's own plan and whether the hotspot was up stay as they were."""
+    rec = dict(old)
+    rec["intent"] = {
+        "phy": plan.get("phy"),
+        "added": bool(plan.get("added")),
+        "adopted": bool(plan.get("adopted")),
+        "renamed_from": plan.get("renamed_from"),
+        "identity": plan.get("identity"),
+    }
+    _put(RECORD, json.dumps(rec))
+
+
+def _record_plan(rec):
+    """The plan a record names, with the interface intent a start wrote before a crash. An off record or one from
+    before the intent key keeps what tells the next start ap0 on that phy is the box's."""
+    plan = dict(rec.get("plan") or rec.get("last_plan") or {})
+    intent = rec.get("intent") or {}
+    for key in ("phy", "added", "adopted", "renamed_from", "identity"):
+        if key in intent and key not in plan:
+            plan[key] = intent[key]
+    return plan
+
+
 BOOT_UNIT = "irate-box-ap.service"
 
 
@@ -678,15 +738,16 @@ def start(run, inv, settings, owner=None, ssid=None, keyfile_path=None, conf_pat
         _install_hostapd(run)
     old = _load(RECORD, {})
     was = old.get("plan") or old.get("last_plan") or {}
+    renamed_from = was.get("renamed_from") or (old.get("intent") or {}).get("renamed_from")
     reuse = False
     if plan.get("iface") == SHARED_IFACE:
-        if was.get("renamed_from"):
+        if renamed_from:
             # Planned from a look taken while the radio's own interface was named ap0: its own name again now (or
             # still ap0, should the name not have come back: then the plan names it and nothing deletes it).
-            own = was["renamed_from"]
+            own = renamed_from
             plan = dict(plan, iface=own if run("ip", "link", "show", own).returncode == 0 else SHARED_IFACE)
         if plan.get("iface") == SHARED_IFACE:
-            if not ap0_is_ours(inv, plan, ssid, was):
+            if not ap0_is_ours(inv, plan, ssid, old):
                 raise Refused(
                     M(
                         "ap.radio-named-ap0",
@@ -698,8 +759,15 @@ def start(run, inv, settings, owner=None, ssid=None, keyfile_path=None, conf_pat
             # as it is, beside nothing, and keep it through the old plan's teardown so the start has an interface.
             reuse = True
             plan = dict(plan, adopted=True, only_iface=not _radio_has_other_iface(inv, plan.get("phy")))
-            if was.get("renamed_from"):
-                plan = dict(plan, renamed_from=was["renamed_from"])
+            if renamed_from:
+                plan = dict(plan, renamed_from=renamed_from)
+    radio = _planned_radio(inv, plan)
+    plan = dict(plan, identity=_radio_identity(radio) if radio else None)
+    if not plan.get("adopted"):
+        plan = dict(plan, added=True)
+    # Before the first interface changes (the old plan's teardown, then ap0's add or rename): what this start
+    # intends, so a crash leaves enough for the next one to know ap0 here is the box's.
+    _write_intent(plan, old)
     if old.get("up"):
         _run_all(run, down_steps(old["plan"], keep_ap0=reuse), check=False)
     if plan.get("backend") == "hostapd":
@@ -740,8 +808,9 @@ def start(run, inv, settings, owner=None, ssid=None, keyfile_path=None, conf_pat
                         f"{' '.join(add_step(plan))}: {(added.stderr or added.stdout or '').strip()[-200:]}"
                     )
                 # The driver offers no second interface: the radio's own takes the name while the hotspot holds it.
-                _run_all(run, rename_steps(plan))
                 plan = dict(plan, renamed_from=plan["iface"])
+                _write_intent(plan, old)  # before the rename, so a crash there still knows the old name
+                _run_all(run, rename_steps(plan))
         if plan.get("backend") == "hostapd":
             # hostapd runs ap0, NetworkManager (where it runs at all) keeps off it.
             run("nmcli", "device", "set", SHARED_IFACE, "managed", "no")
@@ -774,7 +843,7 @@ def stop(run):
     """Off. The plan is kept as last_plan: should a renamed radio not get its name back, a later start or remove()
     still knows ap0 is the radio's own interface, and names it back rather than deleting it."""
     rec = _load(RECORD, {})
-    plan = rec.get("plan") or rec.get("last_plan") or {}
+    plan = _record_plan(rec)
     if rec.get("up"):
         _run_all(run, down_steps(rec["plan"]), check=False)
     run("systemctl", "stop", "irate-box-ap-deadman.timer")
@@ -808,7 +877,7 @@ def remove(run):
     run("nmcli", "connection", "down", CONNECTION)
     run("nmcli", "connection", "delete", CONNECTION)
     rec = _load(RECORD, {})
-    plan = rec.get("plan") or rec.get("last_plan") or {}
+    plan = _record_plan(rec)
     if legacy(plan) and plan.get("backend") == "hostapd" and ap_iface(plan) != SHARED_IFACE:
         run("ip", "addr", "del", f"{apmode.ADDRESS}/{NETWORK.prefixlen}", "dev", ap_iface(plan))
     if run("ip", "link", "show", SHARED_IFACE).returncode == 0:
