@@ -1029,12 +1029,25 @@ make_bundle() {
 			# whatever it points at, outside the kit's git folder.
 			[ ! -L "$repo" ] || { echo "    $repo is a symlink. Not copied."; continue; }
 			dest="/var/lib/hub/git/$(basename "$(dirname "$repo")")/$(basename "$repo")"
-			if [ -e "$dest" ]; then echo "    $dest already exists. Not replaced."; continue; fi
-			cp -a "$repo" "$dest" || continue
+			if [ -e "$dest" ] || [ -L "$dest" ]; then echo "    $dest already exists. Not replaced."; continue; fi
+			# Copy into a root-owned staging folder, then rename into place: the hub owns
+			# /var/lib/hub/git, so it could swap $dest for a link between a check and a recursive
+			# chown. The rename replaces a link instead of following it.
+			stage="$(mktemp -d "${GIT_STAGE_ROOT:-/var/lib}/irate-box-git.XXXXXX")" || continue
+			copy="$stage/$(basename "$repo")"
+			if ! cp -a "$repo" "$copy"; then rm -rf "$stage"; continue; fi
 			# A source swapped for a link between the check and the copy arrives as a link. Refuse it
 			# before the recursive chown reaches through it.
-			[ ! -L "$dest" ] || { rm -rf "$dest"; echo "    $dest is a symlink. Not copied."; continue; }
-			chown -R hub:hub "$dest" && echo "    git: $dest"
+			if [ -L "$copy" ]; then rm -rf "$stage"; echo "    $dest is a symlink. Not copied."; continue; fi
+			if ! chown -R hub:hub "$copy"; then rm -rf "$stage"; continue; fi
+			mkdir -p "$(dirname "$dest")"
+			if [ -e "$dest" ] || [ -L "$dest" ]; then
+				echo "    $dest already exists. Not replaced."
+				rm -rf "$stage"
+				continue
+			fi
+			if mv -T "$copy" "$dest"; then echo "    git: $dest"; fi
+			rm -rf "$stage"
 		done
 		if [ -d "$here/kits" ]; then
 			echo "==> Toolkits (each package checked against the hashes in signed Debian indexes)"

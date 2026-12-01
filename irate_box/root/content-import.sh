@@ -21,10 +21,29 @@ hub=${IRATE_BOX_CLI:-/opt/irate-box/irate-box} state=${HUB_STATE_DIR:-/var/lib/h
 did=0
 for repo in "$here"/git/public/*.git "$here"/git/private/*.git; do
 	[ -d "$repo" ] || continue
+	# A link would be copied as a link, and the chown that follows would change the owner of
+	# whatever it points at, outside the box's git folder.
+	[ ! -L "$repo" ] || { echo "git: $repo is a symlink. Not copied."; continue; }
 	dest="$state/git/$(basename "$(dirname "$repo")")/$(basename "$repo")"
-	if [ -e "$dest" ]; then echo "git: $dest already exists. Not replaced."; continue; fi
+	if [ -e "$dest" ] || [ -L "$dest" ]; then echo "git: $dest already exists. Not replaced."; continue; fi
 	if [ "$dry" = 1 ]; then echo "git: would add $dest"; continue; fi
-	cp -a "$repo" "$dest" && chown -R hub:hub "$dest" && echo "git: added $dest" && did=1
+	# Copy into a root-owned staging folder, then rename into place: the hub owns $state/git, so
+	# it could swap $dest for a link between a check and a recursive chown. The rename replaces
+	# a link instead of following it.
+	stage="$(mktemp -d "${GIT_STAGE_ROOT:-/var/lib}/irate-box-git.XXXXXX")" || continue
+	copy="$stage/$(basename "$repo")"
+	if ! cp -a "$repo" "$copy"; then rm -rf "$stage"; continue; fi
+	# A source swapped for a link between the check and the copy arrives as a link.
+	if [ -L "$copy" ]; then rm -rf "$stage"; echo "git: $dest is a symlink. Not copied."; continue; fi
+	if ! chown -R hub:hub "$copy"; then rm -rf "$stage"; continue; fi
+	mkdir -p "$(dirname "$dest")"
+	if [ -e "$dest" ] || [ -L "$dest" ]; then
+		echo "git: $dest already exists. Not replaced."
+		rm -rf "$stage"
+		continue
+	fi
+	if mv -T "$copy" "$dest"; then echo "git: added $dest"; did=1; fi
+	rm -rf "$stage"
 done
 if [ -f "$here/state-backup.tar.gz" ]; then
 	echo "state: the export holds:"

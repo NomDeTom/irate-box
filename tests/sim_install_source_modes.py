@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 NomDeTom
 """The modes of the code install.sh installs as root: a checkout given with --src, a clone under umask 077,
-the code in an offline kit (--make-offline-bundle, which setup.sh later passes as --src), and the --apps
-and room copies. A 0700 source directory, a loose-mode file and a setuid file end up as 0755/0644 without
+the code in an offline kit (--make-offline-bundle, which setup.sh later passes as --src), the --apps
+and room copies, the kit setup's and content-import's git repository copies. A 0700 source directory, a loose-mode file and a setuid file end up as 0755/0644 without
 the set-id bit: the installed tree's modes are the installer's, never the source's or the umask's.
 python3 tests/sim_install_source_modes.py"""
 
@@ -42,6 +42,9 @@ kit_apps_start = "\tfor app in draw mermaid svg serial tools room flasher; do\n"
 kit_apps_block = kit_apps_start + between(kit_apps_start, '\techo "==> Release downloads for: $BUNDLE_ARCHS"\n')
 setup_git_start = '\t\tfor repo in "$here"/git/public/*.git "$here"/git/private/*.git; do\n'
 setup_git_block = setup_git_start + between(setup_git_start, '\t\tif [ -d "$here/kits" ]; then\n')
+CI = (REPO / "irate_box/root/content-import.sh").read_text()
+ci_start = 'for repo in "$here"/git/public/*.git "$here"/git/private/*.git; do\n'
+ci_block = ci_start + CI.split(ci_start, 1)[1].split('\nif [ -f "$here/state-backup.tar.gz" ]', 1)[0]
 ewt_start = 'if [ "$(cat "$APPS/esp-web-tools/VERSION" 2>/dev/null)" != "$EWT_VERSION" ]; then\n'
 ewt_block = ewt_start + between(ewt_start, "\n# Its notices:")
 focd_start = 'if [ "$(cat "$APPS/freeocd/VERSION" 2>/dev/null)" != "$FOCD_VERSION" ]; then\n'
@@ -448,11 +451,53 @@ def test_kit_app_link_after_copy(as_root):
     )
 
 
+def recording_chown(path):
+    """A chown that records what it was asked to change, so a test can see a target outside the tree."""
+    return f'chown() {{ printf "%s\\n" "$*" >> "{path}"; }}\n'
+
+
+def chown_targets(path):
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return []
+    return [line.split()[-1] for line in lines if line.strip()]
+
+
+def under(path, root):
+    try:
+        target, base = Path(path).resolve(), Path(root).resolve()
+    except OSError:
+        return False
+    return target == base or base in target.parents
+
+
+def outside_targets(path, outside):
+    return [t for t in chown_targets(path) if under(t, outside)]
+
+
 def setup_git_script(T, block):
     destroot = T / "dest"
     for kind in ("public", "private"):
         (destroot / "git" / kind).mkdir(parents=True)
-    return f'die() {{ echo "$*" >&2; exit 1; }}\nhere={T / "here"}\nDEST_ROOT={destroot}\n{block}', destroot
+    stage = T / "stage"
+    stage.mkdir(exist_ok=True)
+    return (
+        f'die() {{ echo "$*" >&2; exit 1; }}\nhere={T / "here"}\nDEST_ROOT={destroot}\nGIT_STAGE_ROOT={stage}\n{block}',
+        destroot,
+    )
+
+
+def content_import_script(T, block):
+    here = T / "here"
+    for kind in ("public", "private"):
+        (here / "git" / kind).mkdir(parents=True)
+    state = T / "state"
+    for kind in ("public", "private"):
+        (state / "git" / kind).mkdir(parents=True)
+    stage = T / "stage"
+    stage.mkdir(exist_ok=True)
+    return f"dry=0\nhere={here}\nstate={state}\nGIT_STAGE_ROOT={stage}\ndid=0\n{block}", here, state, stage
 
 
 def test_setup_git_symlink(as_root):
@@ -465,16 +510,28 @@ def test_setup_git_symlink(as_root):
     repo.symlink_to(outside)
     block = setup_git_block.replace('dest="/var/lib/hub/git/', 'dest="${DEST_ROOT}/git/')
     script, destroot = setup_git_script(T, block)
+    chowns = T / "chowns"
+    script = recording_chown(chowns) + script
     out = run_block(script, as_root)
     dest = destroot / "git" / "public" / "repo.git"
     check(
-        "the kit setup.sh git loop skips a symlinked repository and copies nothing",
+        "the kit setup.sh git loop skips a symlinked repository, copies nothing and chowns nothing outside",
         out.returncode == 0
         and str(repo) in out.stdout
         and not os.path.lexists(dest)
         and mode(outside) == 0o777
-        and mode(outside / "HEAD") == 0o666,
-        (out.returncode, out.stdout, out.stderr, shown(dest), shown(outside), shown(outside / "HEAD")),
+        and mode(outside / "HEAD") == 0o666
+        and not outside_targets(chowns, outside)
+        and str(dest) not in chown_targets(chowns),
+        (
+            out.returncode,
+            out.stdout,
+            out.stderr,
+            shown(dest),
+            shown(outside),
+            shown(outside / "HEAD"),
+            chown_targets(chowns),
+        ),
     )
 
 
@@ -487,17 +544,117 @@ def test_setup_git_link_after_copy(as_root):
     outside = outside_tree(T, "repo", {"HEAD": 0o666})
     block = setup_git_block.replace('dest="/var/lib/hub/git/', 'dest="${DEST_ROOT}/git/')
     script, destroot = setup_git_script(T, block)
+    chowns = T / "chowns"
+    script = recording_chown(chowns) + script
     script = script.replace("die()", copied_as_link(outside) + "die()", 1)
     out = run_block(script, as_root)
     dest = destroot / "git" / "public" / "repo.git"
     check(
-        "the kit setup.sh git loop refuses a repository copied as a link after the check, removes it, and leaves the outside tree alone",
+        "the kit setup.sh git loop refuses a repository copied as a link after the check, chowns nothing outside, and leaves the outside tree alone",
         out.returncode == 0
         and str(dest) in out.stdout
         and not os.path.lexists(dest)
         and mode(outside) == 0o777
-        and mode(outside / "HEAD") == 0o666,
-        (out.returncode, out.stdout, out.stderr, shown(dest), shown(outside), shown(outside / "HEAD")),
+        and mode(outside / "HEAD") == 0o666
+        and not outside_targets(chowns, outside),
+        (
+            out.returncode,
+            out.stdout,
+            out.stderr,
+            shown(dest),
+            shown(outside),
+            shown(outside / "HEAD"),
+            chown_targets(chowns),
+        ),
+    )
+
+
+def test_setup_git_chowns_a_copy(as_root):
+    T = Path(tempfile.mkdtemp(prefix="setup-git-stage-"))
+    here = T / "here"
+    repo = here / "git" / "public" / "repo.git"
+    repo.mkdir(parents=True)
+    (repo / "HEAD").write_text("ref: refs/heads/main\n")
+    block = setup_git_block.replace('dest="/var/lib/hub/git/', 'dest="${DEST_ROOT}/git/')
+    script, destroot = setup_git_script(T, block)
+    chowns = T / "chowns"
+    script = recording_chown(chowns) + script
+    out = run_block(script, as_root)
+    dest = destroot / "git" / "public" / "repo.git"
+    targets = chown_targets(chowns)
+    check(
+        "the kit setup.sh git loop chowns the staged copy, never the hub-owned destination path",
+        out.returncode == 0
+        and (dest / "HEAD").read_text() == "ref: refs/heads/main\n"
+        and targets
+        and all(str(dest) != t for t in targets)
+        and all(under(t, T / "stage") for t in targets),
+        (out.returncode, out.stdout, out.stderr, targets, shown(dest)),
+    )
+
+
+def test_content_import_symlink(as_root):
+    T = Path(tempfile.mkdtemp(prefix="content-link-"))
+    outside = outside_tree(T, "repo", {"HEAD": 0o666})
+    script, here, state, stage = content_import_script(T, ci_block)
+    repo = here / "git" / "public" / "repo.git"
+    repo.symlink_to(outside)
+    chowns = T / "chowns"
+    out = run_block(recording_chown(chowns) + script, as_root)
+    dest = state / "git" / "public" / "repo.git"
+    check(
+        "content-import skips a symlinked repository, copies nothing and chowns nothing outside",
+        out.returncode == 0
+        and str(repo) in out.stdout
+        and not os.path.lexists(dest)
+        and mode(outside) == 0o777
+        and mode(outside / "HEAD") == 0o666
+        and not outside_targets(chowns, outside)
+        and str(dest) not in chown_targets(chowns),
+        (out.returncode, out.stdout, out.stderr, shown(dest), shown(outside), chown_targets(chowns)),
+    )
+
+
+def test_content_import_link_after_copy(as_root):
+    T = Path(tempfile.mkdtemp(prefix="content-swap-"))
+    script, here, state, stage = content_import_script(T, ci_block)
+    repo = here / "git" / "public" / "repo.git"
+    repo.mkdir()
+    (repo / "HEAD").write_text("ref: refs/heads/main\n")
+    outside = outside_tree(T, "repo", {"HEAD": 0o666})
+    chowns = T / "chowns"
+    out = run_block(recording_chown(chowns) + copied_as_link(outside) + script, as_root)
+    dest = state / "git" / "public" / "repo.git"
+    check(
+        "content-import refuses a repository copied as a link after the check, chowns nothing outside, and removes it",
+        out.returncode == 0
+        and str(dest) in out.stdout
+        and not os.path.lexists(dest)
+        and mode(outside) == 0o777
+        and mode(outside / "HEAD") == 0o666
+        and not outside_targets(chowns, outside),
+        (out.returncode, out.stdout, out.stderr, shown(dest), shown(outside), chown_targets(chowns)),
+    )
+
+
+def test_content_import_chowns_a_copy(as_root):
+    T = Path(tempfile.mkdtemp(prefix="content-stage-"))
+    script, here, state, stage = content_import_script(T, ci_block)
+    repo = here / "git" / "public" / "repo.git"
+    repo.mkdir()
+    (repo / "HEAD").write_text("ref: refs/heads/main\n")
+    chowns = T / "chowns"
+    out = run_block(recording_chown(chowns) + script, as_root)
+    dest = state / "git" / "public" / "repo.git"
+    targets = chown_targets(chowns)
+    check(
+        "content-import chowns the staged copy, never the hub-owned destination path",
+        out.returncode == 0
+        and (dest / "HEAD").read_text() == "ref: refs/heads/main\n"
+        and targets
+        and all(str(dest) != t for t in targets)
+        and all(under(t, stage) for t in targets),
+        (out.returncode, out.stdout, out.stderr, targets, shown(dest)),
     )
 
 
@@ -565,6 +722,10 @@ test_room_link_after_copy(root)
 test_kit_app_link_after_copy(root)
 test_setup_git_symlink(root)
 test_setup_git_link_after_copy(root)
+test_setup_git_chowns_a_copy(root)
+test_content_import_symlink(root)
+test_content_import_link_after_copy(root)
+test_content_import_chowns_a_copy(root)
 test_bundle_setid_strip(root)
 
 print("\nfailures:", fails)
