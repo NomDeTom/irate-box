@@ -881,6 +881,12 @@ make_bundle() {
 			rm -rf "${kit:?}/apps/$app"
 			install -d "$kit/apps"
 			cp -a "$src" "$kit/apps/$app"
+			# A source swapped for a link between the check and the copy arrives as a link. Refuse it
+			# before the recursive chmod reaches through it.
+			[ ! -L "$kit/apps/$app" ] || {
+				rm -rf "${kit:?}/apps/$app"
+				die "$kit/apps/$app is a symlink. The installer will not copy $app into the offline kit from a link, because the recursive permission changes that follow would reach outside it."
+			}
 			rm -rf "$kit/apps/$app/.git"
 			chmod -R u=rwX,go=rX "$kit/apps/$app"
 			find "$kit/apps/$app" -perm /6000 -exec chmod ug-s {} +
@@ -1024,7 +1030,11 @@ make_bundle() {
 			[ ! -L "$repo" ] || { echo "    $repo is a symlink. Not copied."; continue; }
 			dest="/var/lib/hub/git/$(basename "$(dirname "$repo")")/$(basename "$repo")"
 			if [ -e "$dest" ]; then echo "    $dest already exists. Not replaced."; continue; fi
-			cp -a "$repo" "$dest" && chown -R hub:hub "$dest" && echo "    git: $dest"
+			cp -a "$repo" "$dest" || continue
+			# A source swapped for a link between the check and the copy arrives as a link. Refuse it
+			# before the recursive chown reaches through it.
+			[ ! -L "$dest" ] || { rm -rf "$dest"; echo "    $dest is a symlink. Not copied."; continue; }
+			chown -R hub:hub "$dest" && echo "    git: $dest"
 		done
 		if [ -d "$here/kits" ]; then
 			echo "==> Toolkits (each package checked against the hashes in signed Debian indexes)"
@@ -1612,6 +1622,12 @@ if [ -n "$APPS_SRC" ]; then
 		say "Installing $app from $APPS_SRC/$app"
 		rm -rf "${APPS:?}/$app"
 		cp -a "$APPS_SRC/$app" "$APPS/$app"
+		# A source swapped for a link between the check and the copy arrives as a link. Refuse it
+		# before the recursive ownership and permission changes reach through it.
+		[ ! -L "$APPS/$app" ] || {
+			rm -rf "${APPS:?}/$app"
+			die "$APPS/$app is a symlink. The installer will not install $app from a link, because the recursive ownership and permission changes that follow would reach outside it."
+		}
 		rm -rf "$APPS/$app/.git"
 		chown -R root:root "$APPS/$app"
 		# The installer's modes, not the tree's: readable by the web server, writable only by root, and
@@ -2991,6 +3007,12 @@ if [ "$WITH_COLLAB" = 1 ]; then
 		rm -rf "${ROOM:?}"
 		install -d -m 755 "$(dirname "$ROOM")"
 		cp -a "$APPS_SRC/room" "$ROOM"
+		# A source swapped for a link between the check and the copy arrives as a link. Refuse it
+		# before the recursive ownership and permission changes reach through it.
+		[ ! -L "$ROOM" ] || {
+			rm -rf "${ROOM:?}"
+			die "$ROOM is a symlink. The installer will not install the collaboration relay from a link, because the recursive ownership and permission changes that follow would reach outside it."
+		}
 		rm -rf "$ROOM/.git"
 		chown -R root:root "$ROOM"
 		# The installer's modes, not the tree's: readable and traversable, writable only by root, and no

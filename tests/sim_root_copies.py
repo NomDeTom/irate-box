@@ -49,7 +49,7 @@ inst = (REPO / "install.sh").read_text()
 copies = [m.start() for m in re.finditer(r'cp -a "\$APPS_SRC/[^"]*" "\$(APPS|ROOM)', inst)]
 check(
     "install.sh: each app copied from a tree gets exact modes, without setuid, setgid or sticky bits",
-    copies and all(re.search(r"chmod -R u=rwX,go=rX", inst[i : i + 400]) for i in copies),
+    copies and all(re.search(r"chmod -R u=rwX,go=rX", inst[i : i + 1000]) for i in copies),
     len(copies),
 )
 
