@@ -206,15 +206,17 @@ def _no_candidate(packages):
 
 def _kernel_headers():
     """The package with the running kernel's headers (DKMS builds a driver against them): the one that already owns
-    /lib/modules/<release>/build (a vendor's, as the Lyra's linux-headers-vendor-rockchip), else
-    linux-headers-<release> (Debian's and Raspberry Pi OS's name) when the package lists know it; None otherwise."""
+    /lib/modules/<release>/build (a vendor's, as the Lyra's linux-headers-vendor-rockchip), or /usr/src/linux-headers-
+    <release> when the build link is gone but the headers are not, else linux-headers-<release> (Debian's and
+    Raspberry Pi OS's name) when the package lists know it; None otherwise."""
     release = os.uname().release
-    found = run(["dpkg", "-S", f"/lib/modules/{release}/build"], check=False, timeout=60)
-    owner = found.stdout.strip() if found.returncode == 0 else ""
-    if owner and ":" in owner:
-        name = owner.split(":", 1)[0].strip()
-        if PKG_RE.fullmatch(name):
-            return name
+    for owned in (f"/lib/modules/{release}/build", f"/usr/src/linux-headers-{release}"):
+        found = run(["dpkg", "-S", owned], check=False, timeout=60)
+        owner = found.stdout.strip() if found.returncode == 0 else ""
+        if owner and ":" in owner:
+            name = owner.split(":", 1)[0].strip()
+            if PKG_RE.fullmatch(name):
+                return name
     name = f"linux-headers-{release}"
     if (
         PKG_RE.fullmatch(name)

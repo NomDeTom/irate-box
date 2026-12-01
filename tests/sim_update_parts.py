@@ -192,6 +192,29 @@ check(
     found,
 )
 
+# An Armbian box: the kernel package's name carries no release, so the folder it owns decides. The board was
+# left with a headers folder for a kernel it does not have (the in-place headers replacement).
+(modules / "6.1.115-vendor-rockchip").mkdir()
+(modules / "6.1.172-vendor-rockchip").mkdir()
+
+
+def vendor_run(*cmd, timeout=120, **kw):
+    if cmd[:2] == ("dpkg", "-L") and cmd[2] == "linux-image-vendor-rockchip":
+        return done(0, "/lib/modules/6.1.115-vendor-rockchip/kernel/a.ko\n/boot/vmlinuz-6.1.115-vendor-rockchip\n")
+    return done()
+
+
+with (
+    mock.patch.object(partswatch, "run", vendor_run),
+    mock.patch.object(partswatch, "_installed_versions", lambda: {"linux-image-vendor-rockchip": "26.05.0-trunk"}),
+):
+    newest, kernels = partswatch._newest_kernel()
+check(
+    "an Armbian vendor kernel: the newest installed kernel, not the stray folder a headers upgrade left",
+    newest == "6.1.115-vendor-rockchip" and kernels == ["6.1.115-vendor-rockchip"],
+    (newest, kernels),
+)
+
 # A service that failed after the last dpkg run.
 log.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} upgrade chrony:armhf 4.6.1-1 4.6.1-1\n")
 started = time.strftime("%a %Y-%m-%d %H:%M:%S", time.localtime(time.time() - 10))

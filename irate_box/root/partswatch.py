@@ -156,7 +156,9 @@ def snapshot(versions=None):
     keep = {
         name: version
         for name, version in versions.items()
-        if name in watched or name.startswith(("linux-image", "linux-headers")) or name == "dkms"
+        if name in watched
+        or name.startswith(("linux-image", "linux-headers", "raspberrypi-kernel", "raspberrypi-bootloader"))
+        or name == "dkms"
     }
     current = {"installed": keep, "at": time.time(), "dpkg_at": dpkg_at()}
     old = _read(PARTS, {})
@@ -379,6 +381,32 @@ def _version_key(name):
     return tuple(int(x) if x.isdigit() else x for x in re.split(r"[._+-]", name))
 
 
+def _kernel_packages(installed):
+    """{kernel package: release} for the installed kernels, from the module folder or vmlinuz each package owns.
+    A vendor kernel's package name (Armbian's linux-image-vendor-rockchip) does not carry its release."""
+    out = {}
+    for name in installed:
+        if not (name.startswith("linux-image-") or name == "raspberrypi-kernel"):
+            continue
+        try:
+            said = run("dpkg", "-L", name, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if said.returncode != 0:
+            continue
+        releases = set()
+        for line in said.stdout.splitlines():
+            m = re.fullmatch(r"/(?:usr/)?lib/modules/([^/]+)/(?:build|kernel|modules\.dep)", line)
+            if m:
+                releases.add(m[1])
+            m = re.fullmatch(r"/boot/vmlinuz-(.+)", line)
+            if m:
+                releases.add(m[1])
+        if len(releases) == 1:
+            out[name] = releases.pop()
+    return out
+
+
 def _newest_kernel(installed=None):
     try:
         names = [p.name for p in KERNELS.iterdir() if p.is_dir() and not p.is_symlink()]
@@ -391,9 +419,13 @@ def _newest_kernel(installed=None):
         installed = installed if installed is not None else _installed_versions()
     except OSError:
         installed = {}
-    packages = [n[len("linux-image-") :] for n in installed if n.startswith("linux-image-")]
-    matched = [n for n in names if any(n in package or package.endswith(n) for package in packages)]
-    use = matched or names
+    owned = set(_kernel_packages(installed).values())
+    if owned:
+        use = [n for n in names if n in owned] or names
+    else:
+        packages = [n[len("linux-image-") :] for n in installed if n.startswith("linux-image-")]
+        matched = [n for n in names if any(n in package or package.endswith(n) for package in packages)]
+        use = matched or names
     try:
         use.sort(key=_version_key)
     except TypeError:
