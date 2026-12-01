@@ -31,6 +31,9 @@ Its settings, on /admin's Network page (and `install.sh --uplink`), each meaning
   Sensitivity the number of missed checks (a failed check, or the link dropping between two) within
               the pace's window that put the link on the ladder: together (an outage) or spread
               out (a flapping link); 1 to 20, 3 by default (fewer is more sensitive)
+  Reboot      hardware (the default): sync, then an immediate reset with no orderly shutdown, which a
+              stuck device cannot hold; or soft: the system's own reboot, which the hardware watchdog
+              resets after RebootWatchdogSec where it is armed
 
 Any single value can be overridden (the page's "Custom" fields): see FIELDS. The ladder,
 mildest first: reconnect (rescan and bring the profile up again), restart (NetworkManager,
@@ -49,6 +52,9 @@ it, scans failing as busy, crash watch's radio failure; or the interface gone wi
 the network has (not in range, not letting the box join, the gateway silent). A failed radio:
 with `on_wedge: radio` it goes straight to a radio reset if the level reaches it, as reconnecting
 and restarting can't mend it; with `reboot`, a reboot too if the radio is not back 3 minutes after.
+A WiFi radio that has left the bus is powered off and on first, where the board's power line is
+known (root/rfkill.py's POWER_LINES), before the rest of the radio step; the reboot step then
+restarts the box by the chosen method, so it is no longer left out where the bus is stuck.
 A network's fault is never met with a radio reset or a reboot: reconnects only, at most every
 `retry` (eager, steady, sparing: for a box on a battery) and for as long as `give_up` (never, the
 default; an hour, a day, a week). This is the only part of irate-box that repairs the link or
@@ -72,7 +78,7 @@ back by `profile off` and by uninstall.sh (`undo-all`).
     uplink.py run [--dry-run]       the watchdog (--dry-run: decide, log, do nothing)
     uplink.py check                 one look at the link, printed
     uplink.py presets               the levels, as numbers
-    uplink.py set KEY=VALUE...      pace, reach, sensitivity, guests, on_wedge, retry, give_up
+    uplink.py set KEY=VALUE...      pace, reach, sensitivity, guests, on_wedge, reboot_kind, retry, give_up
     uplink.py hold MINUTES          no repairs for that long (0 ends a hold)
     uplink.py profile on|off        the consent change to the owner's profile, and its undo
     uplink.py undo-all              for uninstall.sh
@@ -229,6 +235,7 @@ DEFAULT = {
     "overrides": {},
     "hold_until": 0,
     "on_wedge": "ladder",
+    "reboot_kind": "hardware",
     "roaming": "roam",
     "lock_bssid": None,
     "ignore_roams": False,
@@ -268,6 +275,10 @@ CABLE_OUT = ("wait", "reconnect", "ladder")
 # radio is still not back RADIO_WAIT after its reset (if the reach allows that too).
 ON_WEDGE = ("ladder", "radio", "reboot")
 RADIO_WAIT = 180
+# How the reboot step restarts the box: hardware (the safe default) syncs and resets at once, without the
+# orderly shutdown a stuck device can hang; soft runs systemctl reboot, whose shutdown the hardware watchdog
+# then resets after RebootWatchdogSec where it is armed.
+REBOOT_KINDS = ("hardware", "soft")
 # Why the link is down, as far as the box can tell (outage_cause): the radio has failed, or the
 # network has: gone from the scan (absent), seen but not letting the box join (join), joined with the
 # gateway silent (gateway). A network's fault is not mended by resetting the radio or rebooting, so
@@ -369,6 +380,9 @@ _NOT_ONE_OF = {
     ),
     "on_wedge": lambda v: M(
         "uplink.on-wedge.unknown", "The setting for a failed radio must be one of these values: {values}.", values=v
+    ),
+    "reboot_kind": lambda v: M(
+        "uplink.reboot-kind.unknown", "The reboot method must be one of these values: {values}.", values=v
     ),
     "retry": lambda v: M(
         "uplink.retry.unknown",
@@ -483,6 +497,7 @@ def effective(chosen, iface=None):
     eff["steps"] = {s: v for s, v in pace["steps"].items() if s in allowed}
     eff["guests"] = chosen.get("guests", "protect")
     eff["on_wedge"] = chosen.get("on_wedge", "ladder")
+    eff["reboot_kind"] = chosen.get("reboot_kind", DEFAULT["reboot_kind"])
     eff["retry"] = chosen.get("retry", DEFAULT["retry"])
     eff["max_repeat"] = RETRY[eff["retry"]]
     eff["give_up"] = GIVE_UP[chosen.get("give_up", DEFAULT["give_up"])]
@@ -514,6 +529,7 @@ def levels():
         "sensitivity": list(SENSITIVITY),
         "guests": list(GUESTS),
         "on_wedge": list(ON_WEDGE),
+        "reboot_kind": list(REBOOT_KINDS),
         "steps": list(STEPS),
         "retry": RETRY,
         "give_up": GIVE_UP,
@@ -603,6 +619,9 @@ def validate(raw):
     w = raw.get("on_wedge", "ladder")
     if w not in ON_WEDGE:
         raise Refused(_not_one_of("on_wedge", ON_WEDGE))
+    reboot_kind = raw.get("reboot_kind", DEFAULT["reboot_kind"])
+    if reboot_kind not in REBOOT_KINDS:
+        raise Refused(_not_one_of("reboot_kind", REBOOT_KINDS))
     retry, give_up = raw.get("retry", DEFAULT["retry"]), raw.get("give_up", DEFAULT["give_up"])
     if retry not in RETRY:
         raise Refused(_not_one_of("retry", RETRY))
@@ -710,6 +729,7 @@ def validate(raw):
         iface=iface,
         overrides={},
         on_wedge=w,
+        reboot_kind=reboot_kind,
         retry=retry,
         give_up=give_up,
         roaming=roaming,
@@ -1609,6 +1629,8 @@ def words(chosen):
             "reboot": "a failed radio reset at once and the box rebooted if it is not back",
         }.get(chosen.get("on_wedge"), "")
     )
+    if chosen.get("reboot_kind", DEFAULT["reboot_kind"]) == "soft":
+        parts.append("an orderly reboot, not the immediate reset")
     if chosen.get("retry", "steady") != "steady":
         parts.append(f"reconnects at most every {human(RETRY[chosen['retry']])}")
     if chosen.get("give_up", "never") != "never":
@@ -1893,11 +1915,27 @@ def nm_connection(iface):
 # --- acting ----------------------------------------------------------------------------------
 
 
+def reboot_box(kind, run=None, popen=None):
+    """The reboot step's two ways. Hardware (the default) syncs what matters and resets at once through SysRq B,
+    so a stuck device cannot hold an orderly shutdown; soft runs the system's own reboot, which the hardware
+    watchdog resets after RebootWatchdogSec where it is armed."""
+    run = run or globals()["run"]
+    if kind == "soft":
+        run("sync")
+        (popen or subprocess.Popen)(["systemctl", "reboot"])  # noqa: TID251
+        return "Rebooting the box."
+    from irate_box.root import crashwatch
+
+    said = crashwatch.hard_reset()
+    return said or "Resetting the box at once, without an orderly shutdown."
+
+
 class Actor:
     def __init__(self, iface, backend, dry=False, kind="wifi"):
         self.iface, self.backend, self.dry, self.kind = iface, backend, dry, kind
         self.profile = None  # {name, uuid, ssid}: NetworkManager's connection, remembered while up
         self.facts = None  # its radio's facts (netinv.device_facts), remembered while it is there
+        self.reboot_kind = DEFAULT["reboot_kind"]  # hardware or soft, as the owner chose for the reboot step
 
     def remember(self):
         if self.backend == "networkmanager":
@@ -1960,18 +1998,24 @@ class Actor:
     def _radio(self):
         # The one reset crash watch uses too (root/radio.py): NetworkManager stopped around it,
         # unbind/bind, then `authorized` 0/1, then the driver; the hotspot started again after.
+        # A radio that has left the bus is powered off and on first, on a board whose line is known:
+        # that is the one way that reaches a chip a stall has left off the bus.
         from irate_box.root import radio
 
         facts = netinv.device_facts(self.iface) if (SYS_NET / self.iface).exists() else (self.facts or {})
         usb = facts.get("usb") or {}
         if self.kind == "wifi":
             _file_reset(self.iface, usb.get("port"))
-        return radio.reset(self.iface, usb.get("port"), facts.get("driver"), usb.get("product") or usb.get("id"))
+        said = ""
+        if self.kind == "wifi" and not (SYS_NET / self.iface).exists():
+            back, said = radio.power_cycle(self.iface, usb.get("port"))
+            if back:
+                return said
+        reset_said = radio.reset(self.iface, usb.get("port"), facts.get("driver"), usb.get("product") or usb.get("id"))
+        return f"{said} {reset_said}".strip() if said else reset_said
 
     def _reboot(self):
-        run("sync")
-        subprocess.Popen(["systemctl", "reboot"])  # noqa: TID251
-        return "rebooting"
+        return reboot_box(self.reboot_kind)
 
     def pin(self):
         if self.dry:
@@ -2629,9 +2673,9 @@ class Link:
         i, w = self.iface, self.w
         if not (SYS_NET / i).exists() and self.kind == "wifi":
             self.backend = "none"
-            self.can = {"radio"}
-            if self.radio_seen:
-                self.can = (repairs_for("none", i, self.radio_seen) | {"radio"}) - {"reboot"}
+            # The radio step powers the chip's known line off and on first; the reboot step follows it through
+            # the hardware reset (the default) or, where the owner chose it, an orderly reboot.
+            self.can = repairs_for("none", i, self.radio_seen) | {"radio", "reboot"}
             if self.actor:
                 self.actor.backend = self.backend
             # The driver's own reset takes the interface away while it works (a USB reset re-enumerates the chip):
@@ -2643,8 +2687,8 @@ class Link:
                 "link": False,
                 "gateway": None,
                 "drops": [],
-                "guests": 0,
-                "busy": None,
+                "guests": 0,  # the hotspot runs on this chip, so it went with it
+                "busy": busy(),  # systemd only: a build or an update still guards a reboot
                 "uptime": uptime(),
                 "can": self.can,
                 "hold_until": chosen.get("hold_until", 0),
@@ -2818,6 +2862,7 @@ class Link:
                     continue
                 if step == "reboot":
                     write_status(status())
+                    self.actor.reboot_kind = w.eff.get("reboot_kind", DEFAULT["reboot_kind"])
                 result = self.actor.do(step)
                 self.pinned = None if step in ("reconnect", "restart", "radio") else self.pinned
                 if step == "radio":
@@ -3341,10 +3386,20 @@ def main(argv):
             k, _, v = a.partition("=")
             if k == "forgiveness" and v in FORGIVENESS_WAS:  # the old name, still read
                 k, v = "sensitivity", FORGIVENESS_WAS[v]
-            if k not in ("pace", "reach", "sensitivity", "guests", "on_wedge", "retry", "give_up", "ignore_roams"):
+            if k not in (
+                "pace",
+                "reach",
+                "sensitivity",
+                "guests",
+                "on_wedge",
+                "reboot_kind",
+                "retry",
+                "give_up",
+                "ignore_roams",
+            ):
                 # Not roaming's lock or no-scan: they change the owner's WiFi, so they are asked on /admin.
                 sys.exit(
-                    f"uplink.py set: {k} is not one of pace, reach, sensitivity, guests, on_wedge, retry, give_up, ignore_roams"
+                    f"uplink.py set: {k} is not one of pace, reach, sensitivity, guests, on_wedge, reboot_kind, retry, give_up, ignore_roams"
                 )
             if k == "ignore_roams":
                 if v.lower() not in ("yes", "no", "true", "false", "on", "off"):

@@ -14,7 +14,7 @@ A watchdog checks the router every minute or two. If the link fails, the watchdo
 
 1. **Reconnect** to the WiFi.
 2. **Restart the network service.**
-3. **Reset the radio.** The box reloads the driver of the WiFi chip, or uses another reset that the hardware supports.
+3. **Reset the radio.** The box reloads the driver of the WiFi chip, or uses another reset that the hardware supports. On a board with a known power line for the WiFi chip, a radio that has left the USB bus is switched off and on first.
 4. **Reboot the box.** The box reboots at most three times a day. It does not reboot during an update or a build.
 
 These settings control the watchdog:
@@ -23,6 +23,7 @@ These settings control the watchdog:
 - **Maximum recovery action (Reach)**: the last step that the watchdog can do.
 - **Sensitivity**: the number of missed checks that start recovery.
 - **Guests on the hotspot**: whether the box protects the guests from a restart.
+- **How the reboot step restarts the box**: an immediate reset (the default), or an orderly reboot.
 
 **Recovery actions** lets you turn off a step for one link. Use it for a radio that a restart makes unstable. The watchdog then goes from a reconnect directly to a radio reset. The Box doctor tells you when a step does not help on a link that fails often. It shows a button to leave the step out.
 

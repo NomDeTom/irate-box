@@ -1768,8 +1768,8 @@ try:
     link.radio_seen = {"driver": "aic8800_fdrv", "usb": {"port": "1-1.1"}}
     obs = link.look(1000, chosen, Watcher())
     check(
-        "a WiFi link whose interface has gone: no backend, network or iw call",
-        calls == [] and obs["link"] is False and obs["cause"] == "radio",
+        "a WiFi link whose interface has gone: no backend, network or iw call (only the systemd build check)",
+        calls == [("busy",)] and obs["link"] is False and obs["cause"] == "radio",
         (calls, obs),
     )
     check(
@@ -1778,8 +1778,8 @@ try:
         obs.get("wedged"),
     )
     check(
-        "  a radio reset is possible, and a soft reboot is not: it hangs on the wedged bus",
-        "radio" in obs["can"] and "reboot" not in obs["can"],
+        "  a radio reset and the reboot step are possible: the reboot no longer has to hang in shutdown",
+        "radio" in obs["can"] and "reboot" in obs["can"],
         obs["can"],
     )
     # The driver resetting its own device takes the interface away while it works (lyra-tft, 2026-11-09 12:09 and
@@ -1792,7 +1792,7 @@ try:
     obs = gone.look(1000, chosen, Watcher())
     check(
         "  gone during the driver's own reset: no wedge, no cause yet, the reset's age passed on; still no tool asked",
-        obs["driver_reset"] == 2.0 and obs["wedged"] is None and obs["cause"] is None and calls == [],
+        obs["driver_reset"] == 2.0 and obs["wedged"] is None and obs["cause"] is None and calls == [("busy",)],
         (obs, calls),
     )
     # Decided on a look before the driver's reset began, taken after: read again as the step is taken.
@@ -1987,8 +1987,196 @@ finally:
         _real_uptime,
     )
 
-# A radio reset by the watchdog teaches the capability record: back within RADIO_WAIT, or not.
+# Tonight's ladder (lyra-tft, 2026-11-30): down 03:10:05, the radio wedged at 03:11:20, the radio step at
+# 03:12:59 once the driver's own 90 s was over, and then the box stayed gone. With the reboot step possible for
+# a radio that has gone, it comes RADIO_WAIT after the radio reset instead of a stall and a skip hours later.
 import tempfile
+
+chosen = U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "reboot", "steps_off": {"wlan0": ["restart"]}})
+w = U.Watch(U.effective(chosen, "wlan0"))
+acts = []
+for t in (0, 60, 75, 120, 174, 180, 240, 300, 354, 360, 600, 1200, 1800, 3600, 3660):
+    own = t - 75 if 75 <= t < 165 else None  # the driver reset itself at 03:11:25, and its 90 s grace
+    obs = {
+        "link": False,
+        "gateway": None,
+        "drops": [],
+        "can": {"radio", "reboot"},
+        "guests": 0,
+        "busy": None,
+        "uptime": 1e9,
+        "wedged": "wlan0 has gone: its radio's driver did not bring it back",
+        "driver_reset": own,
+        "cause": None if own is not None else "radio",
+    }
+    acts += [(t, x) for x in w.tick(t, obs)]
+check(
+    "tonight's ladder (down 0, wedged 75, radio 174): the reboot comes 3 minutes after the radio reset, not a stall and a skip",
+    acts == [(174, "radio"), (354, "reboot")],
+    acts,
+)
+check(
+    "  and it no longer stalls or skips the reboot it could not reach",
+    not any(e["kind"] in ("stalled", "skip") and e["at"] < 360 for e in w.events),
+    [(e["kind"], e["at"], e["text"]) for e in w.events],
+)
+
+
+def gone_watch(**choices):
+    chosen = U.validate({"pace": "brisk", "reach": "reboot", "on_wedge": "reboot", **choices})
+    return U.Watch(U.effective(chosen, "wlan0"))
+
+
+def gone_obs(**obs):
+    return {
+        "link": False,
+        "gateway": None,
+        "drops": [],
+        "can": {"radio", "reboot"},
+        "guests": 0,
+        "busy": None,
+        "uptime": 1e9,
+        "wedged": "wlan0 has gone: its radio's driver did not bring it back",
+        "cause": "radio",
+        **obs,
+    }
+
+
+w = gone_watch()
+acts = []
+for t in range(0, 900, 30):
+    acts += [(t, x) for x in w.tick(t, gone_obs(guests=1))]
+check(
+    "guests on the hotspot: a gone radio's reset is held, and no reboot follows it",
+    not ({"radio", "reboot"} & {x for _, x in acts})
+    and any(e["kind"] == "held" and e["step"] == "radio" and "guest" in e["text"] for e in w.events),
+    (acts, [(e["step"], e["text"]) for e in w.events if e["kind"] == "held"]),
+)
+w = gone_watch()
+acts = []
+for t in range(0, 900, 30):
+    acts += [(t, x) for x in w.tick(t, gone_obs(busy="a build"))]
+check(
+    "a build running: the gone radio is reset, and the reboot is held",
+    (60, "radio") in acts and "reboot" not in {x for _, x in acts} and any("a build" in e["text"] for e in w.events),
+    acts,
+)
+w = U.Watch(
+    U.effective(U.validate({"pace": "brisk", "reach": "reboot", "on_wedge": "reboot"})), reboots=[500, 600, 700]
+)
+acts = []
+for t in range(0, 900, 30):
+    acts += [(1000 + t, x) for x in w.tick(1000 + t, gone_obs())]
+check(
+    "the daily cap of 3: the gone radio's reboot is held",
+    "reboot" not in {x for _, x in acts} and any("3 times today" in e["text"] for e in w.events),
+    acts,
+)
+
+# The radio step on a radio that has left the bus: the board's known power line off and on first, then the
+# usual reset only if it does not come back; a board with no known line goes straight to the reset.
+from irate_box.root import radio as R
+
+_saved_power_cycle = getattr(R, "power_cycle", None)
+_saved = (U.SYS_NET, U._file_reset, U.netinv.device_facts, R.reset)
+try:
+    U.SYS_NET = Path(tempfile.mkdtemp(prefix="uplink-absent-"))
+    U._file_reset = lambda *a, **k: None
+    U.netinv.device_facts = lambda i: {"driver": "aic8800_fdrv", "usb": {"port": "1-1.1"}}
+    radio_actor = U.Actor("wlan0", "none")
+    radio_actor.facts = {"driver": "aic8800_fdrv", "usb": {"port": "1-1.1"}}
+    calls = []
+    R.power_cycle = lambda iface, port=None, **k: (
+        calls.append(("power", iface, port))
+        or (True, "The chip's power switched off and on again (rfkill0); wlan0 is back.")
+    )
+    R.reset = lambda *args, **k: calls.append(("reset",) + args) or "reset"
+    said = radio_actor.do("radio")
+    check(
+        "an absent WiFi radio with a power line: the chip is powered off and on first, and the reset is not run when it comes back",
+        calls == [("power", "wlan0", "1-1.1")] and "power switched off and on again" in said,
+        (calls, said),
+    )
+    calls.clear()
+    R.power_cycle = lambda iface, port=None, **k: (
+        calls.append(("power", iface, port))
+        or (False, "The chip's power switched off and on again (rfkill0); wlan0 did not return.")
+    )
+    R.reset = lambda *args, **k: calls.append(("reset",) + args) or "wlan0 did not return."
+    said = radio_actor.do("radio")
+    check(
+        "  still gone after the power cycle: the usual radio reset follows it",
+        [c[0] for c in calls] == ["power", "reset"] and "did not return" in said,
+        (calls, said),
+    )
+    calls.clear()
+    R.power_cycle = lambda *a, **k: calls.append(("power-check",)) or (False, None)
+    R.reset = lambda *args, **k: calls.append(("reset",) + args) or "reset"
+    said = radio_actor.do("radio")
+    check(
+        "  a board with no known power line: no switch, straight to the radio reset",
+        [c[0] for c in calls] == ["power-check", "reset"],
+        (calls, said),
+    )
+finally:
+    U.SYS_NET, U._file_reset, U.netinv.device_facts, R.reset = _saved
+    if _saved_power_cycle is not None:
+        R.power_cycle = _saved_power_cycle
+    else:
+        del R.power_cycle
+
+check(
+    "validate: the reboot method is the immediate hardware reset by default, soft accepted, nothing else",
+    U.validate({}).get("reboot_kind") == "hardware"
+    and U.validate({"reboot_kind": "soft"}).get("reboot_kind") == "soft",
+    (U.validate({}).get("reboot_kind"), U.validate({"reboot_kind": "soft"}).get("reboot_kind")),
+)
+try:
+    U.validate({"reboot_kind": "nuke"})
+    check("  and any other reboot method is refused", False)
+except ValueError:
+    check("  and any other reboot method is refused", True)
+check(
+    "the page is offered the two reboot methods",
+    U.levels().get("reboot_kind") == ["hardware", "soft"],
+    U.levels().get("reboot_kind"),
+)
+if hasattr(U, "reboot_box"):
+    from irate_box.root import crashwatch as CW
+
+    _real_hard = CW.hard_reset
+    try:
+        seen = []
+        CW.hard_reset = lambda: seen.append("hardware") or "resetting now"
+        said = U.reboot_box(
+            "hardware",
+            run=lambda *a, **k: seen.append(("run",) + a),
+            popen=lambda *a, **k: seen.append(("popen",) + a),
+        )
+        check(
+            "the reboot step, hardware method: the immediate reset, never systemctl reboot",
+            seen == ["hardware"] and "resetting now" in said,
+            (seen, said),
+        )
+        seen.clear()
+        CW.hard_reset = lambda: seen.append("hardware") or "x"
+        said = U.reboot_box(
+            "soft",
+            run=lambda *a, **k: seen.append(("run",) + a) or (0, ""),
+            popen=lambda *a, **k: seen.append(("popen",) + a),
+        )
+        check(
+            "  soft: sync, then the system's own reboot",
+            seen == [("run", "sync"), ("popen", ["systemctl", "reboot"])],
+            (seen, said),
+        )
+    finally:
+        CW.hard_reset = _real_hard
+else:
+    check("the reboot step's hardware and soft methods", False, "no reboot_box")
+
+
+# A radio reset by the watchdog teaches the capability record: back within RADIO_WAIT, or not.
 
 from irate_box.root import radiocaps as RC
 
