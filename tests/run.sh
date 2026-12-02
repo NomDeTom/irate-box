@@ -211,6 +211,7 @@ run save_guard.py
 run popup_guard.py
 run sim_netinv.py
 run sim_apmode.py
+run sim_hub_without_root.py
 run sim_syncthing_gui.py
 run sim_confine.py
 run root_trust_guard.py

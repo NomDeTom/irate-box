@@ -1797,11 +1797,13 @@ def _preset_choice_current(choice, rep):
             if option.get("choice") == choice:
                 return group.get("current")
     if choice.startswith("autoupdate-set:"):
-        from irate_box.root import security
-
-        record = _read_json(Path(os.environ.get("HUB_ETC_DIR", "/etc/hub")) / "security-changes.json", {}) or {}
-        pattern = security.chosen_pattern(record)
-        return f"{pattern[0]}-{pattern[1]}" if pattern else None
+        # The owner's pattern as root's security scan published it (security.py's unattended finding): the hub
+        # cannot import irate_box/root, which is root's alone.
+        for finding in (_read_json(SECURITY_STATE, {}) or {}).get("findings") or []:
+            pattern = finding.get("pattern") if finding.get("id") == "unattended" else None
+            if isinstance(pattern, dict) and pattern.get("chosen"):
+                return f"{pattern.get('often')}-{pattern.get('act')}"
+        return None
     return None
 
 
