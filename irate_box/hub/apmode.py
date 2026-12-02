@@ -69,16 +69,26 @@ def pick_channel(chans, owner=None, near=None):
     return pool[0] if pool else None
 
 
+def _records(inv, radios, caps):
+    """Each radio's capability rows. Root merges them here (root/radiocaps.py), from the stored rows it was
+    given. The hub cannot read irate_box/root (root's alone), so it takes the rows root published in the
+    inventory (netinv's radio_caps); a radio root has not recorded yet has none."""
+    try:
+        from irate_box.root import radiocaps
+    except ImportError:
+        published = inv.get("radio_caps") or {}
+        return {phy: (published.get(phy) or {}).get("rows") or {} for phy in radios}
+    return {phy: radiocaps.rows(radio, caps.get(phy) or {}) for phy, radio in radios.items()}
+
+
 def plan(inv, verdicts, owner=None, caps=None):
     """The hotspot's plan for this box, from the inventory and netinv.ap_verdicts(inv).
     owner: the owner's choices {"radio", "band", "channel", "take_radio" (rung 4: True to give the
     WiFi link up for the hotspot)}. caps: {phy: stored rows} from root/radiocaps.py, merged with the
     driver and the chip table here (rung 2's own channel is a record row, not a try kept elsewhere)."""
-    from irate_box.root import radiocaps
-
     owner, caps = owner or {}, caps or {}
     radios = {r["phy"]: r for r in inv.get("radios", [])}
-    records = {phy: radiocaps.rows(radio, caps.get(phy) or {}) for phy, radio in radios.items()}
+    records = _records(inv, radios, caps)
     up = inv.get("uplink") or {}
     country = inv.get("country")
     options = []
