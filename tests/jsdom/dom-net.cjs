@@ -376,7 +376,7 @@ setTimeout(async () => {
     w.eval('markHelperWait(document.getElementById("network"), true)');
     const line = d.querySelector('#network > .helper-status');
     check('the Network pane says what the helper is doing while its buttons are held', line && !line.hidden
-      && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is running a network scan. Other actions wait until it finishes.',
+      && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is busy with a network scan. Other actions wait until it finishes.',
       line && line.textContent);
     d.documentElement.dataset.helperBusy = 'false';
     w.eval('markHelperWait(document.getElementById("network"), false)');

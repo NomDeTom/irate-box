@@ -85,7 +85,7 @@ const text = (id) => (w.document.getElementById(id) || {}).textContent || '';
   check(
     'the USB pane says what the helper is doing while its buttons are held',
     line && !line.hidden
-      && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is running a USB drive job. Other actions wait until it finishes.',
+      && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is busy with a USB drive job. Other actions wait until it finishes.',
     line && line.textContent,
   );
   w.document.documentElement.dataset.helperBusy = 'false';

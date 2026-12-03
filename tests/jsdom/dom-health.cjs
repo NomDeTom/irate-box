@@ -153,7 +153,7 @@ setTimeout(async () => {
   check('a doctor action held by the busy helper: greyed, no ring, no aria-busy', held && held.disabled
     && !held.classList.contains('is-busy') && !held.hasAttribute('aria-busy'), held && held.className);
   check('  and the pane says what the helper is doing', line && !line.hidden
-    && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is running re-running the installer. Other actions wait until it finishes.',
+    && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is busy with re-running the installer. Other actions wait until it finishes.',
     line && line.textContent);
   d.documentElement.dataset.helperBusy = 'false';
   w.renderHealth({ ...calm, pending: 0, helper: { busy: null, stuck: false, waiting: 0 } });

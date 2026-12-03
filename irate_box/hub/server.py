@@ -4025,7 +4025,7 @@ def _helper_doing():
 # What the helper's action is doing, in words a sentence can put after "running". An action not here is
 # said by its prefix; a command line that is the installer is named; anything else is "an earlier job".
 HELPER_DOING_WORDS = {
-    "kit-fetch": "fetching a toolkit",
+    "kit-fetch": "a toolkit download",
     "kit-install": "installing a toolkit",
     "kit-remove": "removing a toolkit",
     "kit-rollback": "rolling a toolkit back",
@@ -4048,6 +4048,7 @@ HELPER_DOING_WORDS = {
     "usb-scan": "a scan of the USB drives",
     "usb-import": "a copy from a USB drive",
     "usb-export": "a copy to a USB drive",
+    "rerun-install": "re-running the installer",
 }
 HELPER_DOING_PREFIXES = (
     ("kit-", "work on a toolkit"),

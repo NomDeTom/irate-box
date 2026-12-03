@@ -182,7 +182,7 @@ const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
   check('a Security action held by the busy helper: greyed, no ring, no aria-busy', held && held.disabled
     && !held.classList.contains('is-busy') && !held.hasAttribute('aria-busy'), held && held.className);
   check('  and the pane says what the helper is doing', line && !line.hidden
-    && t(line) === 'The root helper is running a security scan. Other actions wait until it finishes.', t(line));
+    && t(line) === 'The root helper is busy with a security scan. Other actions wait until it finishes.', t(line));
   const ckChip = [...card('cockpit').querySelectorAll('.chip')].find((chip) => t(chip) === 'Off');
   const css = fs.readFileSync(`${WEB}/style.css`, 'utf8');
   check('  a pending scan disables the choices, with the reason in the tooltip',

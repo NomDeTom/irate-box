@@ -131,7 +131,7 @@ const AW = (() => {
       else root.prepend(line);
     }
     line.hidden = !on;
-    if (on) line.textContent = `The root helper is running ${doing || 'an earlier job'}. Other actions wait until it finishes.`;
+    if (on)     line.textContent = `The root helper is busy with ${doing || 'an earlier job'}. Other actions wait until it finishes.`;
     return line;
   }
 

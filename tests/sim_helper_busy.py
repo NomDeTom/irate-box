@@ -59,7 +59,7 @@ check(
 )
 check(
     "  and what it is doing, in plain words",
-    signal["doing"] == "fetching a toolkit",
+    signal["doing"] == "a toolkit download",
     signal,
 )
 check(
