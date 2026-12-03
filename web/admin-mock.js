@@ -160,6 +160,17 @@
     const pattern = asOnPages(AW.updatePattern({ often: 'mock-often', act: 'mock-act', value: { often: '24', act: '1' } }),
       AW.updateButtons({ badge: AW.updatePill(0, true), check: { onclick: () => {} }, fetch: { onclick: () => {} }, install: { disabled: true, why: 'Download it first.' } }));
 
+    const held = h('div', { class: 'mock-held' });
+    const scan = btn('Scan now', { class: 'action-btn small' });
+    const hold = btn('Hold', { class: 'action-btn small' });
+    const release = btn('Release', { class: 'action-btn small' });
+    held.append(h('div', { class: 'aw-actions' }, scan, hold, release));
+    let busy = true;
+    const draw = () => { AW.setBusy(scan, busy); hold.disabled = release.disabled = busy; hold.title = release.title = busy ? 'The root helper is busy. This waits until it finishes.' : ''; AW.helperStatus(held, busy, 'a network scan'); };
+    draw();
+    const toggleBtn = btn('Helper busy / free', { class: 'action-btn small', onclick: () => { busy = !busy; draw(); } });
+    held.append(toggleBtn);
+
     // A block the page draws again every few seconds: select some of its words and they stay selected.
     const kept = h('div', { class: 'mock-kept' });
     let ticks = 0;
@@ -183,17 +194,7 @@
       row('update', 'Updates: how often, how far, and the three buttons', 'The same two choices and the same three buttons wherever something is updated.',
         'AW.updatePattern({often, act, value}); AW.updateButtons({badge, check, fetch, install})', pattern),
       row('helper-held', 'Buttons held by the root helper', 'While the root helper runs a job, the clicked button spins and every other action is greyed with no ring. One line above them says what the helper is doing.',
-        'AW.setBusy(button, true); button.disabled = true; AW.helperStatus(box, on, doing)'),
-    const scan = btn('Scan now', { class: 'action-btn small' });
-    const hold = btn('Hold', { class: 'action-btn small' });
-    const release = btn('Release', { class: 'action-btn small' });
-    const held = h('div', { class: 'mock-held' });
-    const actions = h('div', { class: 'aw-actions' }, scan, hold, release);
-    held.append(actions);
-    let busy = true;
-    const draw = () => { AW.setBusy(scan, busy); hold.disabled = release.disabled = busy; hold.title = release.title = busy ? 'The root helper is busy. This waits until it finishes.' : ''; AW.helperStatus(held, busy, 'a network scan'); };
-    draw();
-    const toggleBtn = btn('Helper busy / free', { class: 'action-btn small', onclick: () => { busy = !busy; draw(); } });
+        'AW.setBusy(button, true); button.disabled = true; AW.helperStatus(box, on, doing)', held),
       row('kept', 'A block kept while it is drawn again', 'A block the page redraws on every poll: a selection, a focus or an open fold in it stays.',
         'AW.drawKept(box, nodes); live parts marked data-live', kept));
   }

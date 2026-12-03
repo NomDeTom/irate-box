@@ -50,16 +50,25 @@ const text = (node) => (node ? node.textContent.replace(/\s+/g, ' ').trim() : ''
     'An app\'s page: its facts and its Access', 'The home page\'s tiles', 'The setup steps', 'A link to where the reason is', 'A package\'s card',
     'The theme picker and the name colour'];
   check('every control, in order', JSON.stringify(names) === JSON.stringify(want), names.join(' | '));
-  // Helper‑held row checks
+  // Helper‑held row: the clicked button spins, held buttons are greyed with no ring, and the status line says what the helper is doing.
   const heldRow = d.querySelector('#mock-helper-held');
-  check('first button is busy', heldRow && heldRow.querySelectorAll('button')[0].classList.contains('is-busy'), heldRow);
-  check('second button is disabled, no is-busy', heldRow && heldRow.querySelectorAll('button')[1].disabled && !heldRow.querySelectorAll('button')[1].classList.contains('is-busy'), heldRow);
-  check('third button is disabled, no is-busy', heldRow && heldRow.querySelectorAll('button')[2].disabled && !heldRow.querySelectorAll('button')[2].classList.contains('is-busy'), heldRow);
+  const heldButtons = heldRow ? [...heldRow.querySelectorAll('button')] : [];
+  const [scan, hold, release] = heldButtons;
+  check('helper held: the first button is busy', !!scan && scan.classList.contains('is-busy'), scan && scan.className);
+  check('  the other buttons are disabled with no ring', !!hold && !!release && hold.disabled && release.disabled && !hold.classList.contains('is-busy') && !release.classList.contains('is-busy'),
+    heldButtons.map((b) => `${text(b)}:${b.disabled}:${b.className}`).join(' | '));
   const status = heldRow && heldRow.querySelector('.helper-status');
-  check('helper-status visible with "busy with"', status && !status.hidden && status.textContent.includes('busy with'), status);
-  // toggle button
-  const toggle = d.querySelector('button:contains("Helper busy / free")');
-  if (toggle) { toggle.click(); await wait(100); check('helper-status hidden after toggle', !(heldRow && heldRow.querySelector('.helper-status') && !heldRow.querySelector('.helper-status').hidden), heldRow); check('buttons enabled after toggle', heldRow && !heldRow.querySelectorAll('button')[1].disabled && !heldRow.querySelectorAll('button')[2].disabled, heldRow); }
+  check('  the status line is visible and names the work', !!status && !status.hidden && /busy with a network scan/.test(text(status)), status && text(status));
+  const toggle = heldButtons.find((b) => text(b) === 'Helper busy / free');
+  if (toggle) {
+    toggle.click();
+    await wait(100);
+    const statusAfter = heldRow.querySelector('.helper-status');
+    check('  after toggling free, the status line is hidden', !!statusAfter && statusAfter.hidden, statusAfter && statusAfter.outerHTML);
+    check('  after toggling free, the held buttons are enabled', !hold.disabled && !release.disabled, `${hold.disabled} ${release.disabled}`);
+  } else {
+    check('  toggle button found', false);
+  }
   check('each row: a cell with its control and the line naming its code',
     rows.every((row) => row.querySelector('.mock-cell[data-drawn-by="hub"]').children.length && text(row.querySelector('.mock-code code'))), rows.length);
   check('the doctors\' cards: one per state', d.querySelectorAll('#mock-finding-cards .finding').length === 8);
