@@ -1813,8 +1813,8 @@ function clearWait(waiting) {
   if (node) AW.setBusy(node, false);
 }
 // A button held by the root helper, rather than by its own click: only when the pane is busy, the helper
-// is known busy, and it is not stuck. Buttons that say so carry data-helper-wait; a static one is marked
-// in place when it has no click of its own.
+// is known busy, and it is not stuck. Buttons that say so carry data-helper-wait. Held buttons stay disabled
+// and greyed, with the pane's one sentence and their titles saying why; they are not busy, so no ring.
 const helperHeld = (busy) =>
   !!busy &&
   document.documentElement.dataset.helperBusy === "true" &&
@@ -1822,13 +1822,7 @@ const helperHeld = (busy) =>
 function markHelperWait(root, busy) {
   if (!root) return;
   const held = helperHeld(busy);
-  root.querySelectorAll('[data-helper-wait="1"]').forEach((button) => {
-    if (!button.classList.contains("is-busy")) AW.setBusy(button, held && button.disabled, "helper");
-  });
-}
-function markHelperButton(button, busy) {
-  if (button && !button.classList.contains("is-busy"))
-    AW.setBusy(button, helperHeld(busy) && button.disabled, "helper");
+  AW.helperStatus(root, held, document.documentElement.dataset.helperDoing || "");
 }
 
 // --- box and services ------------------------------------------------------------
@@ -2421,6 +2415,7 @@ function renderBox(data) {
   helperStuck = !!helper.stuck;
   document.documentElement.dataset.helperBusy = String(helperBusy);
   document.documentElement.dataset.helperStuck = String(helperStuck);
+  document.documentElement.dataset.helperDoing = helper.doing || "";
   if (data.hub_port) {
     const changed = !hubPorts || hubPorts.plain !== data.hub_port || hubPorts.tls !== data.hub_tls_port;
     hubPorts = { plain: data.hub_port, tls: data.hub_tls_port };
@@ -3490,8 +3485,6 @@ function renderUpdate(data) {
   upd.install.disabled = busy || (fetched && !ready);
   showWait(updWaiting);
   markHelperWait(document.getElementById("updoctor"), busy);
-  for (const b of [upd.check, upd.fetch, upd.install, upd.doctor, upd.clear])
-    markHelperButton(b, busy);
   clearTimeout(updPoll);
   if (busy) updPoll = setTimeout(loadUpdate, progress ? 1000 : 2000);
 }
@@ -4287,6 +4280,7 @@ function secChipRows(finding, busy) {
               (pend && sel ? " pending" : ""),
             textContent: choice.label,
             disabled: busy,
+            title: busy ? "The root helper is busy. This choice waits until it finishes." : "",
             onclick: (event) => secChoose(finding, choice, event.currentTarget),
           });
           b.setAttribute("aria-pressed", String(sel));
@@ -4716,9 +4710,6 @@ function renderSecurity(data) {
   }
   showWait(secWaiting);
   markHelperWait(document.getElementById("security"), busy);
-  markHelperButton(sec.scan, busy);
-  markHelperButton(sec.auditRun, busy);
-  markHelperButton(sec.auditDeep, busy);
   clearTimeout(secPoll);
   if (busy) secPoll = setTimeout(loadSecurity, 2000);
 }
@@ -4918,6 +4909,7 @@ function jointRow(i, data, busy, accepted) {
 function renderJoint(j, data) {
   const box = (id) => document.getElementById(id);
   const busy = data.pending > 0 || !!secWaiting;
+  markHelperWait(document.getElementById("secdoctor"), busy);
   const accepted = data.accepted || {};
   const all = j ? j.items || [] : [];
   const ok = (i) => !accepted[i.key];
@@ -5595,8 +5587,6 @@ function drawKindState(kind, lines, busy) {
           : "",
     },
   });
-  for (const button of card.box.querySelectorAll("button[data-update]"))
-    markHelperButton(button, busy);
 }
 function drawUpdateKinds(lines, busy) {
   drawKindState("os", lines, busy);
@@ -5692,8 +5682,6 @@ function drawDebianPattern(lines, busy) {
       why: busy ? "the root helper is busy with other work." : "",
     },
   });
-  for (const button of deb.box.querySelectorAll("button[data-update]"))
-    markHelperButton(button, busy);
 }
 // Saved once the root helper has done it: until then "Saving…", and a refusal or a failure keeps the choice.
 const debSec = AW.form(deb.form, {
@@ -6829,8 +6817,6 @@ function renderHealth(data) {
   showWait(hlWaiting);
   showWait(secRepair);
   markHelperWait(document.getElementById("health"), busy || h.stuck);
-  markHelperButton(hl.scan, busy || h.stuck);
-  markHelperButton(hl.clockScan, busy || h.stuck);
 
   const stale = !rep || Date.now() / 1000 - rep.at > 15 * 60;
   const here = paneShown("health") || paneShown("clock");
@@ -9489,9 +9475,6 @@ function renderNetwork(data) {
   }
   showWait(netWaiting);
   markHelperWait(document.getElementById("network"), busy);
-  markHelperButton(net.scan, busy);
-  markHelperButton(net.hold, busy);
-  markHelperButton(net.unhold, busy);
   clearTimeout(netPoll);
   netPoll = setTimeout(
     loadNetwork,
@@ -13783,8 +13766,7 @@ function renderUsb(data) {
     usb.step.textContent = `${said(progress.label)}${progress.total ? `: ${size(progress.done)} of ${size(progress.total)} (${Math.round((100 * progress.done) / progress.total)}%)` : "…"}`;
   }
   showWait(usbWaiting);
-  markHelperWait(usb.devices, busy);
-  markHelperButton(usb.scan, busy);
+  markHelperWait(document.getElementById("usb"), busy);
   clearTimeout(usbPoll);
   if (busy) usbPoll = setTimeout(loadUsb, 1000);
 }
@@ -16156,8 +16138,7 @@ async function loadKitsUsb() {
     ? `${said(progress.label)}${progress.total ? `: ${size(progress.done)} of ${size(progress.total)}` : "…"}`
     : "";
   showWait(kitsUsbWait);
-  markHelperWait(noteEl("kits-usb"), busy);
-  markHelperButton(document.getElementById("kits-usb-scan"), busy);
+  markHelperWait(document.getElementById("toolkits"), busy);
   if (busy) setTimeout(loadKitsUsb, 1500);
 }
 // confirmText: only where the box cannot go on without a decision (an import with the clock unknown).

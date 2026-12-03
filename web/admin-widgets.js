@@ -103,14 +103,12 @@ const AW = (() => {
     };
   })();
 
-  // An action button's wait, drawn by CSS: the faster ring for a click still in flight, the slower one for a
-  // button waiting on the root helper. Everything else (the sentence under the button, its title) still says
-  // what is happening. Returns a function that clears both classes and aria-busy.
-  function setBusy(node, on, kind) {
+  // An action button's own wait, drawn by CSS: the ring for a click still in flight. A button held by the
+  // root helper is disabled and greyed, and its title or the pane's sentence says why; it is not busy.
+  // Returns a function that clears the class and aria-busy.
+  function setBusy(node, on) {
     if (!node) return () => {};
-    const helper = kind === 'helper';
-    node.classList.toggle('is-busy', !!on && !helper);
-    node.classList.toggle('is-helper-busy', !!on && helper);
+    node.classList.toggle('is-busy', !!on);
     if (on) node.setAttribute('aria-busy', 'true');
     else node.removeAttribute('aria-busy');
     return () => setBusy(node, false);
@@ -120,6 +118,21 @@ const AW = (() => {
     const clear = setBusy(node, true);
     if (promise && typeof promise.then === 'function') promise.then(clear, clear);
     return clear;
+  }
+  // One sentence above a pane's held buttons, drawn and hidden in place: what the root helper is doing, and
+  // that the rest wait. Every pane that holds buttons calls this, so none has to write its own.
+  function helperStatus(root, on, doing) {
+    if (!root) return null;
+    let line = root.querySelector(':scope > .helper-status');
+    if (!line) {
+      line = h('p', { class: 'setting-desc helper-status', role: 'status', hidden: true });
+      const head = root.querySelector(':scope > h2');
+      if (head) head.after(line);
+      else root.prepend(line);
+    }
+    line.hidden = !on;
+    if (on) line.textContent = `The root helper is running ${doing || 'an earlier job'}. Other actions wait until it finishes.`;
+    return line;
   }
 
   // A state, one meaning each: ok, warn, bad or info, from the word unless told.
@@ -206,9 +219,9 @@ const AW = (() => {
         node.disabled = !!shown.disabled;
         node.classList.toggle('idle', !!shown.disabled);
         node.title = shown.disabled && shown.why ? shown.why : '';
-        // A state that says nothing of busy leaves the button's own wait (a click, a helper still at it) alone.
+        // A state that says nothing of busy leaves the button's own wait (a click) alone.
         if ('busy' in shown) {
-          if (shown.busy) setBusy(node, true, shown.busy === 'helper' ? 'helper' : undefined);
+          if (shown.busy) setBusy(node, true);
           else setBusy(node, false);
         }
         if (shown.disabled && shown.why) whys.push({ label: shown.label || label, why: shown.why });
@@ -625,11 +638,13 @@ const AW = (() => {
       saveB.disabled = !dirty || busy || !saved || !!cannot;
       discardB.disabled = !dirty || busy || !saved;
       if (saving) setBusy(saveB, true);
-      else setBusy(saveB, !!(saved && dirty && opts.busy && opts.busy()), 'helper');
+      else setBusy(saveB, false);
       handle.foot.classList.toggle('aw-dirty', dirty);
       saveB.classList.toggle('idle', !dirty);   // outlined while there is nothing to save
-      note.textContent = !saved ? 'Reading the current settings…' : busy ? 'Saving…'
+      const held = !saving && !!(saved && dirty && opts.busy && opts.busy());
+      note.textContent = !saved ? 'Reading the current settings…' : saving ? 'Saving…'
         : dirty ? (elsewhere.size ? 'Unsaved changes. Changed elsewhere since you started: Save replaces it, Discard shows it.' : 'Unsaved changes.')
+            + (held ? ' The root helper is busy; Save waits until it finishes.' : '')
           : said || opts.idle || IDLE;
       why.textContent = reason || cannot;
       why.hidden = !(reason || cannot);
@@ -1224,7 +1239,7 @@ const AW = (() => {
     };
     if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
   }
-  return { FILTER_AT, BOUND_AT, CHIPS_AT, single: true, confirmHere, asking: () => asked !== null, drawKept, redrawIfChanged, say, localise, h, el, sourceCard, sourceList, enterButton, btn, setBusy, busy, pill, updatePill, updatePattern, updatePatterns, updateButtons, patternSays, UPDATE_OFTEN: OFTEN, UPDATE_ACT: ACT, dl, onOff, onOffChips, shortList, records, cards, settings, findings, filterBar, closeCard, foldRow, bound, section, unsaved, job, choices, chipSelect, chipSelects, form };
+  return { FILTER_AT, BOUND_AT, CHIPS_AT, single: true, confirmHere, asking: () => asked !== null, drawKept, redrawIfChanged, say, localise, h, el, sourceCard, sourceList, enterButton, btn, setBusy, busy, helperStatus, pill, updatePill, updatePattern, updatePatterns, updateButtons, patternSays, UPDATE_OFTEN: OFTEN, UPDATE_ACT: ACT, dl, onOff, onOffChips, shortList, records, cards, settings, findings, filterBar, closeCard, foldRow, bound, section, unsaved, job, choices, chipSelect, chipSelects, form };
 })();
 // Scripts evaluated one by one (the jsdom tests) see it too.
 if (typeof window !== 'undefined') window.AW = AW;
