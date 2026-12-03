@@ -790,11 +790,11 @@ server {
 	}
 	# The rescue page, for the preview on the admin pages: served here as well as on the hub, so the
 	# frame and its parent share an origin and the preview's postMessage checks hold. The page loads
-	# nothing else and, in preview mode, takes its status from the parent's message. Its script is
-	# inline, so it keeps the hub's baseline policy rather than the page policy above.
+	# nothing else and, in preview mode, takes its status from the parent's message. It keeps the page
+	# policy and admits its one inline script by hash (tests/origin_guard.py recomputes it from the file).
 	location = /rescue/index.html {
 		add_header Cache-Control "no-cache";
-		add_header Content-Security-Policy "object-src 'none'; base-uri 'none'; frame-ancestors 'self'" always;
+		add_header Content-Security-Policy "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; script-src 'self' 'sha256-Ggfhv/1EX6sBeJq0b5M6Ws7yIjFBI4L6PjGda9PrPBY='" always;
 	}
 	# Pages of the hub, wherever they are linked from (Git, Sync, the account and help pages): its origin.
 	location ~* \.html$ { return 302 $scheme://$host:$irate_box_hub_port$request_uri; }

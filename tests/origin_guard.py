@@ -5,6 +5,8 @@ port, with the same login switch and refusals as before, and /notes/ on the hub'
 redirects there; the doctor can tell which origin each app is on. python3 tests/origin_guard.py
 """
 
+import base64
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -21,6 +23,13 @@ def check(name, cond, info=""):
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  {info}"))
     fails += not cond
 
+
+# The rescue page's one inline script, as the browser hashes it for a CSP source.
+rescue_html = (REPO / "web" / "rescue" / "index.html").read_text(encoding="utf-8")
+rescue_scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script\s*>", rescue_html, re.S)
+rescue_hash = (
+    "sha256-" + base64.b64encode(hashlib.sha256(rescue_scripts[0].encode()).digest()).decode() if rescue_scripts else ""
+)
 
 tmpl = (REPO / "config" / "irate-box.nginx").read_text()
 plain_files = {path.name: content for path, content in tls._plain_files("http", "allow").items()}
@@ -262,15 +271,20 @@ check(
     set(re.findall(r"proxy_pass (\S+);", admin)),
 )
 check(
+    "the rescue page has one bare inline script and no inline event handlers, so its CSP hash covers every script",
+    re.findall(r"<script\b[^>]*>", rescue_html, re.I) == ["<script>"]
+    and len(rescue_scripts) == 1
+    and not re.search(r"\son[a-z]+\s*=", rescue_html, re.I),
+)
+check(
     "  the rescue page is served on the administration port, not sent to the hub, so its preview frame shares the page's origin",
     "location = /rescue/index.html {" in admin
     and re.search(
-        r"location = /rescue/index\.html \{[^}]*frame-ancestors 'self'\" always;",
+        rf"location = /rescue/index\.html \{{[^}}]*frame-ancestors 'self'; script-src 'self' '{re.escape(rescue_hash)}'\" always;",
         admin,
         re.S,
     )
-    is not None
-    and "script-src" not in re.search(r"location = /rescue/index\.html \{[^}]*\}", admin, re.S)[0],
+    is not None,
 )
 check(
     "  every other page of the hub still goes to the hub's origin",
@@ -583,10 +597,12 @@ check(
     "Caddy: the administration site serves the rescue page for its preview and sends every other page to the hub",
     "@irate_box_preview path /rescue/index.html" in cadmin
     and "not path /rescue/index.html" in cadmin
-    and "header @irate_box_preview Content-Security-Policy \"object-src 'none'; base-uri 'none'; frame-ancestors 'self'\""
+    and "header @irate_box_preview Content-Security-Policy \"object-src 'none'; base-uri 'none'; frame-ancestors 'self'; "
+    f"script-src 'self' '{rescue_hash}'\""
     in cadmin
     and "header @irate_box_not_preview Content-Security-Policy \"object-src 'none'; base-uri 'none'; frame-ancestors 'self'; "
-    "script-src 'self'\"" in cadmin
+    "script-src 'self'\""
+    in cadmin
     and "redir {scheme}://{host}:{irate_box_hub_port}{uri} 302" in cadmin,
 )
 cdraw, cmermaid, csvg, csync = (csites.get((p,), "") for p in ("8096", "8097", "8099", "8098"))
