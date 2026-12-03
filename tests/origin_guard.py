@@ -9,6 +9,7 @@ import base64
 import hashlib
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -24,9 +25,42 @@ def check(name, cond, info=""):
     fails += not cond
 
 
+class Scripts(HTMLParser):
+    """A page's script elements, the data of each, and any on* attributes on its tags."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.starts = []
+        self.handlers = []
+        self.scripts = []
+        self._current = None
+
+    def handle_starttag(self, tag, attrs):
+        self.handlers.extend((tag, name) for name, _ in attrs if name.lower().startswith("on"))
+        if tag == "script":
+            self.starts.append(dict(attrs))
+            self._current = []
+            self.scripts.append(self._current)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._current = None
+
+    def handle_data(self, data):
+        if self._current is not None:
+            self._current.append(data)
+
+
 # The rescue page's one inline script, as the browser hashes it for a CSP source.
 rescue_html = (REPO / "web" / "rescue" / "index.html").read_text(encoding="utf-8")
-rescue_scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script\s*>", rescue_html, re.S)
+rescue_page = Scripts()
+rescue_page.feed(rescue_html)
+rescue_page.close()
+rescue_scripts = ["".join(data) for data in rescue_page.scripts]
 rescue_hash = (
     "sha256-" + base64.b64encode(hashlib.sha256(rescue_scripts[0].encode()).digest()).decode() if rescue_scripts else ""
 )
@@ -272,9 +306,7 @@ check(
 )
 check(
     "the rescue page has one bare inline script and no inline event handlers, so its CSP hash covers every script",
-    re.findall(r"<script\b[^>]*>", rescue_html, re.I) == ["<script>"]
-    and len(rescue_scripts) == 1
-    and not re.search(r"\son[a-z]+\s*=", rescue_html, re.I),
+    rescue_page.starts == [{}] and len(rescue_scripts) == 1 and not rescue_page.handlers,
 )
 check(
     "  the rescue page is served on the administration port, not sent to the hub, so its preview frame shares the page's origin",
