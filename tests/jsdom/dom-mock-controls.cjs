@@ -45,11 +45,21 @@ const text = (node) => (node ? node.textContent.replace(/\s+/g, ' ').trim() : ''
   const names = rows.map((row) => text(row.querySelector('h3')));
   const want = ['Action buttons', 'Chips: one of a few', 'Filter chips: any of a few', 'On and Off chips: a yes/no setting', 'On and Off chips over a checkbox', 'Joined tabs', 'Pills', 'Help that expands', 'A fold',
     'Uptime', 'Short entries, with a filter', 'Cards with a drawer', "A card after a pane's words", 'Records', 'A block of settings', 'Choice tiles', 'An ordered scale, as a slider', 'A drop-down of a few, as chips',
-    'Updates: how often, how far, and the three buttons', 'A block kept while it is drawn again', 'Card lists: 0 to 20 entries', 'Finding cards, one per state', 'Findings as a short list',
+    'Updates: how often, how far, and the three buttons', 'Buttons held by the root helper', 'A block kept while it is drawn again', 'Card lists: 0 to 20 entries', 'Finding cards, one per state', 'Findings as a short list',
     'Form fields', 'Colour', 'Progress, output and space used', 'Tabs with their panels', 'A table', 'An empty list',
     'An app\'s page: its facts and its Access', 'The home page\'s tiles', 'The setup steps', 'A link to where the reason is', 'A package\'s card',
     'The theme picker and the name colour'];
   check('every control, in order', JSON.stringify(names) === JSON.stringify(want), names.join(' | '));
+  // Helper‑held row checks
+  const heldRow = d.querySelector('#mock-helper-held');
+  check('first button is busy', heldRow && heldRow.querySelectorAll('button')[0].classList.contains('is-busy'), heldRow);
+  check('second button is disabled, no is-busy', heldRow && heldRow.querySelectorAll('button')[1].disabled && !heldRow.querySelectorAll('button')[1].classList.contains('is-busy'), heldRow);
+  check('third button is disabled, no is-busy', heldRow && heldRow.querySelectorAll('button')[2].disabled && !heldRow.querySelectorAll('button')[2].classList.contains('is-busy'), heldRow);
+  const status = heldRow && heldRow.querySelector('.helper-status');
+  check('helper-status visible with "busy with"', status && !status.hidden && status.textContent.includes('busy with'), status);
+  // toggle button
+  const toggle = d.querySelector('button:contains("Helper busy / free")');
+  if (toggle) { toggle.click(); await wait(100); check('helper-status hidden after toggle', !(heldRow && heldRow.querySelector('.helper-status') && !heldRow.querySelector('.helper-status').hidden), heldRow); check('buttons enabled after toggle', heldRow && !heldRow.querySelectorAll('button')[1].disabled && !heldRow.querySelectorAll('button')[2].disabled, heldRow); }
   check('each row: a cell with its control and the line naming its code',
     rows.every((row) => row.querySelector('.mock-cell[data-drawn-by="hub"]').children.length && text(row.querySelector('.mock-code code'))), rows.length);
   check('the doctors\' cards: one per state', d.querySelectorAll('#mock-finding-cards .finding').length === 8);
