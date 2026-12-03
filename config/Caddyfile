@@ -576,7 +576,12 @@ import {$HUB_TLS_FRONT:/etc/hub/tls/front}/caddy-http-main.inc
 	import {$HUB_TLS_FRONT:/etc/hub/tls/front}/caddy-policy-admin.inc
 	request_header -X-Irate-Front
 	# Only the hub's own pages are served here, so all of it runs only the scripts the hub serves.
-	header Content-Security-Policy "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; script-src 'self'"
+	# The rescue page is served here too for its preview frame, and it keeps the page policy; its one
+	# inline script is admitted by hash (tests/origin_guard.py recomputes it from the file).
+	@irate_box_preview path /rescue/index.html
+	@irate_box_not_preview not path /rescue/index.html
+	header @irate_box_preview Content-Security-Policy "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; script-src 'self' 'sha256-Ggfhv/1EX6sBeJq0b5M6Ws7yIjFBI4L6PjGda9PrPBY='"
+	header @irate_box_not_preview Content-Security-Policy "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; script-src 'self'"
 	# The hub's port by scheme: where the sign-in and the hub's pages are.
 	map {scheme} {irate_box_hub_port} {
 		https {$HUB_TLS_PORT:443}
@@ -643,6 +648,7 @@ import {$HUB_TLS_FRONT:/etc/hub/tls/front}/caddy-http-main.inc
 	@page {
 		path *.html
 		not path /admin/*
+		not path /rescue/index.html
 	}
 	handle @page {
 		redir {scheme}://{host}:{irate_box_hub_port}{uri} 302
