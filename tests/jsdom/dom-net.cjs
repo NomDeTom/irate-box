@@ -370,6 +370,17 @@ setTimeout(async () => {
     failPost = false;
     const waitKeys = [...d.querySelectorAll('[data-wait]')].map((n) => n.dataset.wait);
     check('no two connected buttons share a wait key', new Set(waitKeys).size === waitKeys.length, waitKeys.filter((k, i) => waitKeys.indexOf(k) !== i));
+    d.documentElement.dataset.helperBusy = 'true';
+    d.documentElement.dataset.helperStuck = 'false';
+    d.documentElement.dataset.helperDoing = 'a network scan';
+    w.eval('markHelperWait(document.getElementById("network"), true)');
+    const line = d.querySelector('#network > .helper-status');
+    check('the Network pane says what the helper is doing while its buttons are held', line && !line.hidden
+      && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is busy with a network scan. Other actions wait until it finishes.',
+      line && line.textContent);
+    d.documentElement.dataset.helperBusy = 'false';
+    w.eval('markHelperWait(document.getElementById("network"), false)');
+    check('  the line goes when the helper is free', line.hidden, line && line.hidden);
     const chipTitle = d.querySelector('#net-devices .net-device h4');
     check('a known chip on its card: its name first, the one-line summary under the identity',
       chipTitle && /Broadcom onboard/.test(chipTitle.textContent)

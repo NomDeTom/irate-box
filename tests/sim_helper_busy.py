@@ -58,6 +58,11 @@ check(
     signal,
 )
 check(
+    "  and what it is doing, in plain words",
+    signal["doing"] == "a toolkit download",
+    signal,
+)
+check(
     "  and /admin/box carries it",
     server.admin_box(False)["helper"]["busy"] is not None and server.admin_box(False)["helper"]["stuck"] is False,
     server.admin_box(False).get("helper"),
@@ -157,5 +162,14 @@ check(
     qd["done"],
 )
 check("  on the Health page's data", "queue" in server.health_snapshot())
+# The installer's command line, where /proc is the only place the helper's work can be seen: said by its work.
+_said = server._helper_doing
+server._helper_doing = lambda: "bash -p install.sh --src /tmp/src --repo /tmp/repo"
+check(
+    "the installer's command line, in plain words",
+    server.helper_signal()["doing"] == "re-running the installer",
+    server.helper_signal(),
+)
+server._helper_doing = _said
 print(f"failures: {fails}")
 sys.exit(1 if fails else 0)

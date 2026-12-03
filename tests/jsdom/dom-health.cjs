@@ -143,13 +143,21 @@ setTimeout(async () => {
   w.renderHealth({ ...calm, results: [{ id: 'x', ok: true, message: 'Done.' }] });
   await new Promise((r) => setTimeout(r, 20));
   check('  and the wait ends with the answer, on the redrawn button', fresh() && !fresh().classList.contains('is-busy') && !fresh().hasAttribute('aria-busy'));
-  // The helper busy: a doctor action disabled by that work shows the slower ring, not the clicked one.
+  // The helper busy: a doctor action disabled by that work stays greyed, with the pane's one sentence and no ring.
   d.documentElement.dataset.helperBusy = 'true';
   d.documentElement.dataset.helperStuck = 'false';
-  w.renderHealth({ ...calm, pending: 1, helper: { busy: 120, stuck: false, waiting: 1 } });
+  d.documentElement.dataset.helperDoing = 're-running the installer';
+  w.renderHealth({ ...calm, pending: 1, helper: { busy: 120, doing: 're-running the installer', stuck: false, waiting: 1 } });
   const held = d.querySelector('#hl-kiwix-down .fdo-controls button.action-btn');
-  check('a doctor action held by the busy helper: the slower ring', held && held.classList.contains('is-helper-busy')
-    && !held.classList.contains('is-busy') && held.getAttribute('aria-busy') === 'true', held && held.className);
+  const line = d.querySelector('#health > .helper-status');
+  check('a doctor action held by the busy helper: greyed, no ring, no aria-busy', held && held.disabled
+    && !held.classList.contains('is-busy') && !held.hasAttribute('aria-busy'), held && held.className);
+  check('  and the pane says what the helper is doing', line && !line.hidden
+    && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is busy with re-running the installer. Other actions wait until it finishes.',
+    line && line.textContent);
+  d.documentElement.dataset.helperBusy = 'false';
+  w.renderHealth({ ...calm, pending: 0, helper: { busy: null, stuck: false, waiting: 0 } });
+  check('  the line goes when the helper is free', line.hidden, line && line.hidden);
   check('no page errors', !errors.length, errors);
   process.exit(fails ? 1 : 0);
 }, 3000);

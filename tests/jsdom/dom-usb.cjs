@@ -77,6 +77,20 @@ const text = (id) => (w.document.getElementById(id) || {}).textContent || '';
     /USB drive is writable/.test(text('usb-gadget-note')) && d.querySelector('#usb-usb-gadget-drive-write input[value="on"]').checked,
     [text('usb-gadget-note'), d.querySelector('#usb-usb-gadget-drive-write input[value="on"]')?.checked],
   );
+  w.document.documentElement.dataset.helperBusy = 'true';
+  w.document.documentElement.dataset.helperStuck = 'false';
+  w.document.documentElement.dataset.helperDoing = 'a USB drive job';
+  w.eval('markHelperWait(document.getElementById("usb"), true)');
+  const line = w.document.querySelector('#usb > .helper-status');
+  check(
+    'the USB pane says what the helper is doing while its buttons are held',
+    line && !line.hidden
+      && line.textContent.replace(/\s+/g, ' ').trim() === 'The root helper is busy with a USB drive job. Other actions wait until it finishes.',
+    line && line.textContent,
+  );
+  w.document.documentElement.dataset.helperBusy = 'false';
+  w.eval('markHelperWait(document.getElementById("usb"), false)');
+  check('  the line goes when the helper is free', line.hidden, line && line.hidden);
   w.rkRenderUsbHardware({ at: hw.at + 1, usb_gadget: { supported: false } });
   check(
     'a port that is not a device port: said, not left waiting for a check',

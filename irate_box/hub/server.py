@@ -4022,6 +4022,70 @@ def _helper_doing():
     )
 
 
+# What the helper's action is doing, in words a sentence can put after "running". An action not here is
+# said by its prefix; a command line that is the installer is named; anything else is "an earlier job".
+HELPER_DOING_WORDS = {
+    "kit-fetch": "a toolkit download",
+    "kit-install": "installing a toolkit",
+    "kit-remove": "removing a toolkit",
+    "kit-rollback": "rolling a toolkit back",
+    "kit-status": "refreshing the toolkit cache",
+    "update-check": "checking for updates",
+    "update-fetch": "downloading an update",
+    "update-install": "installing an update",
+    "update-force-install": "installing an update anyway",
+    "update-doctor": "the updates doctor",
+    "pkg-check": "checking for package updates",
+    "pkg-fetch": "downloading packages",
+    "pkg-install": "installing packages",
+    "security-scan": "a security scan",
+    "security-audit": "a security audit",
+    "security-deep-audit": "a deep security audit",
+    "security-fix": "a security change",
+    "health-scan": "the box doctor",
+    "health-fix": "a repair",
+    "net-scan": "a network scan",
+    "usb-scan": "a scan of the USB drives",
+    "usb-import": "a copy from a USB drive",
+    "usb-export": "a copy to a USB drive",
+    "rerun-install": "re-running the installer",
+}
+HELPER_DOING_PREFIXES = (
+    ("kit-", "work on a toolkit"),
+    ("update-", "an update"),
+    ("pkg-", "package work"),
+    ("security-", "a security check"),
+    ("usb-", "a USB drive job"),
+    ("net-", "a network job"),
+    ("wifi-", "a WiFi change"),
+    ("ap-", "a hotspot change"),
+    ("tls-", "an HTTPS change"),
+    ("rk-", "a firmware factory job"),
+    ("housecall-", "a house call"),
+    ("pins", "a hardware change"),
+    ("hw-", "a hardware change"),
+    ("health-", "the box doctor"),
+)
+
+
+def _helper_doing_words():
+    """What the helper is doing, in plain words. The helper says its request (kit-fetch build); its child's
+    command line is the fallback, and the installer there is called by its work, not its command."""
+    said = _helper_doing()
+    if not said:
+        return None
+    words = said.split()
+    if any(Path(word).name == "install.sh" for word in words):
+        return "re-running the installer"
+    verb = words[0]
+    if verb in HELPER_DOING_WORDS:
+        return HELPER_DOING_WORDS[verb]
+    for prefix, phrase in HELPER_DOING_PREFIXES:
+        if verb.startswith(prefix):
+            return phrase
+    return None
+
+
 def _log_busy(started, busy, waited, now=None):
     """One entry per job: when it started, how long it ran, the longest any request waited behind it,
     what waited, and what the helper was doing. Updated as the job goes on; the last 200 kept.
@@ -4193,6 +4257,7 @@ def helper_signal():
         "waiting": waiting,
         "oldest": round(age),
         "busy": round(busy) if working else None,
+        "doing": _helper_doing_words() or "an earlier job",
         "working": waiting > 0 and not (age > HELPER_STUCK_AFTER and not working),
         "stuck": age > HELPER_STUCK_AFTER and not working,
     }

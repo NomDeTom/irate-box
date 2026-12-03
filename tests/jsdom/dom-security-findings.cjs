@@ -170,17 +170,34 @@ const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
   const waitKeys = [...d.querySelectorAll('[data-wait]')].map((n) => n.dataset.wait);
   check('no two connected buttons share a wait key', new Set(waitKeys).size === waitKeys.length,
     waitKeys.filter((k, i) => waitKeys.indexOf(k) !== i));
-  // The helper busy: the Debian card's buttons show the slower ring.
+  // The helper busy with a scan: actions stay greyed with the pane's sentence and no ring.
   sec.pending = 1;
   d.documentElement.dataset.helperBusy = 'true';
   d.documentElement.dataset.helperStuck = 'false';
+  d.documentElement.dataset.helperDoing = 'a security scan';
   w.eval('loadSecurity')();
   await wait(150);
   const held = d.querySelector('#debian-buttons button[data-update]');
-  check('a Security action held by the busy helper: the slower ring', held && held.classList.contains('is-helper-busy')
-    && !held.classList.contains('is-busy') && held.disabled, held && held.className);
+  const line = d.querySelector('#security > .helper-status');
+  check('a Security action held by the busy helper: greyed, no ring, no aria-busy', held && held.disabled
+    && !held.classList.contains('is-busy') && !held.hasAttribute('aria-busy'), held && held.className);
+  check('  and the pane says what the helper is doing', line && !line.hidden
+    && t(line) === 'The root helper is busy with a security scan. Other actions wait until it finishes.', t(line));
+  const ckChip = [...card('cockpit').querySelectorAll('.chip')].find((chip) => t(chip) === 'Off');
+  const css = fs.readFileSync(`${WEB}/style.css`, 'utf8');
+  check('  a pending scan disables the choices, with the reason in the tooltip',
+    ckChip && ckChip.disabled && ckChip.title === 'The root helper is busy. This choice waits until it finishes.',
+    ckChip && [ckChip.disabled, ckChip.title]);
+  check('  a disabled chip looks disabled, and still reads as chosen when it is',
+    /\.chip\.chip:disabled\s*\{[^}]*color:\s*var\(--muted\)[^}]*cursor:\s*not-allowed/s.test(css)
+    && /\.chip\.chip:not\(:disabled\):hover/.test(css) && /\.chip\.chip\.selected:disabled\s*\{[^}]*color:\s*var\(--accent-ink\)/s.test(css));
   sec.pending = 0;
   d.documentElement.dataset.helperBusy = 'false';
+  w.eval('loadSecurity')();
+  await wait(100);
+  const ckFree = [...card('cockpit').querySelectorAll('.chip')].find((chip) => t(chip) === 'Off');
+  check('  the queue empty: the choices come back', ckFree && !ckFree.disabled && ckFree.title === '',
+    ckFree && [ckFree.disabled, ckFree.title]);
 
   // A question asked beside a finding action in the Security doctor survives the poll's redraw, follows the
   // action's data-wait key, acts when answered, and is cancelled with a word when the finding is gone.

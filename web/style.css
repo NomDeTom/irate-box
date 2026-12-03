@@ -4401,7 +4401,7 @@ body.account a {
   opacity: 0.7;
 }
 /* An action's own wait: the ring sits in a slot every button keeps, so showing it never reflows the row.
-   A clicked button spins faster; one waiting for the root helper turns more slowly. */
+   Only a clicked button spins; one held by the root helper is greyed with no animation. */
 .action-btn.action-btn::after {
   content: "";
   display: inline-block;
@@ -4412,16 +4412,12 @@ body.account a {
   vertical-align: -0.08em;
   visibility: hidden;
 }
-.action-btn.action-btn.is-busy::after,
-.action-btn.action-btn.is-helper-busy::after {
+.action-btn.action-btn.is-busy::after {
   visibility: visible;
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
   animation: action-spin 0.8s linear infinite;
-}
-.action-btn.action-btn.is-helper-busy::after {
-  animation-duration: 1.6s;
 }
 /* A row of actions with one wait at its end, rather than a slot inside every button. */
 .action-btn.action-btn.no-wait::after {
@@ -4435,20 +4431,15 @@ body.account a {
   margin-left: 0.15rem;
   visibility: hidden;
 }
-.btn-wait.is-busy,
-.btn-wait.is-helper-busy {
+.btn-wait.is-busy {
   visibility: visible;
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
   animation: action-spin 0.8s linear infinite;
 }
-.btn-wait.is-helper-busy {
-  animation-duration: 1.6s;
-}
 @media (prefers-reduced-motion: reduce) {
-  .btn-wait.is-busy,
-  .btn-wait.is-helper-busy {
+  .btn-wait.is-busy {
     animation: none;
   }
 }
@@ -4458,8 +4449,7 @@ body.account a {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .action-btn.action-btn.is-busy::after,
-  .action-btn.action-btn.is-helper-busy::after {
+  .action-btn.action-btn.is-busy::after {
     content: "⌛";
     content: "⌛" / "";
     width: 1em;
@@ -4516,13 +4506,21 @@ label > .select-chips {
   font-size: 0.85rem;
   cursor: pointer;
 }
-.chip.chip:hover {
+.chip.chip:not(:disabled):hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 .chip.chip.selected {
   border-color: var(--accent);
   background: var(--accent);
+  color: var(--accent-ink);
+}
+.chip.chip:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+.chip.chip.selected:disabled {
   color: var(--accent-ink);
 }
 .filter-chip.filter-chip,
