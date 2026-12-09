@@ -347,6 +347,59 @@ def _record_held_skipped(kit_id, packages, blocking=()):
     _write(HELD_SKIPPED, data)
 
 
+def _hold_kinds(packages):
+    """(board, administrator) for a set of held packages: the board packages irate-box holds until a board update,
+    from osupdates' own record, and the rest, which only the administrator holds."""
+    from irate_box.root import osupdates
+
+    board = set(osupdates.holds())
+    have = set(packages)
+    return sorted(have & board), sorted(have - board)
+
+
+def _held_refused(kit_id, packages):
+    """The refusal for a kit that needs held packages, worded by the kind of hold."""
+    board, admin = _hold_kinds(packages)
+    if board and admin:
+        return M(
+            "kits.fetch.held-both",
+            "The {kit} toolkit needs packages held for a board update ({board}) and by the administrator ({administrator}).",
+            kit=kit_id,
+            board=", ".join(board),
+            administrator=", ".join(admin),
+        )
+    if board:
+        return M(
+            "kits.fetch.held-board",
+            "The {kit} toolkit needs packages held by irate-box until a board update: {packages}. "
+            "Update the board first (Updates > Board).",
+            kit=kit_id,
+            packages=", ".join(board),
+        )
+    return M(
+        "kits.fetch.held-admin",
+        "The {kit} toolkit needs packages held by the administrator: {packages}.",
+        kit=kit_id,
+        packages=", ".join(admin),
+    )
+
+
+def _said(exc):
+    """A refusal's English sentence."""
+    message = getattr(exc, "message", None)
+    try:
+        return render(message) if isinstance(message, dict) else str(message or exc)
+    except (KeyError, TypeError, ValueError):
+        return str(message or exc)
+
+
+def _held_in_text(text, held):
+    """The held packages apt's refusal names: its solver and its held-package list write the package it wanted to
+    change, so the holds can be named even when apt refuses before it prints a URI."""
+    words = set(re.findall(r"[a-z0-9][a-z0-9+.-]{1,62}", text or ""))
+    return sorted(set(held) & words)
+
+
 def _kit_added(state, but=None):
     return {p for k, v in state.items() if k != but for p in v.get("added", [])}
 
@@ -677,16 +730,14 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         held = sorted(set(packages) & all_held)
         if held:
             packages = [p for p in packages if p not in held]
-            log(f"{kit_id}: leaving out {', '.join(held)}; the administrator holds them")
+            board, admin = _hold_kinds(held)
+            if board:
+                log(f"{kit_id}: leaving out {', '.join(board)}; irate-box holds them until a board update")
+            if admin:
+                log(f"{kit_id}: leaving out {', '.join(admin)}; the administrator holds them")
         if not packages:
             _record_held_skipped(kit_id, held)
-            raise Refused(
-                M(
-                    "kits.fetch.all-held",
-                    "Every package this toolkit needs is held by the administrator: {packages}.",
-                    packages=held,
-                )
-            )
+            raise Refused(_held_refused(kit_id, held))
         no_candidate = _no_candidate(packages)
         if no_candidate:
             packages = [p for p in packages if p not in no_candidate]
@@ -706,19 +757,29 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         # the rest downloaded. An unchanged kit downloads, and writes to the card, nothing.
         skipped = []
         try:
-            wanted = _wanted(
-                run(["apt-get", *debug, "install", "--print-uris", "-q", *options, *packages], timeout=600).stdout
-            )
-        except Refused:
-            primary = [p for p in packages if p not in kit.get("alternatives", [])]
-            if len(primary) == len(packages):
+            try:
+                wanted = _wanted(
+                    run(["apt-get", *debug, "install", "--print-uris", "-q", *options, *packages], timeout=600).stdout
+                )
+            except Refused:
+                primary = [p for p in packages if p not in kit.get("alternatives", [])]
+                if len(primary) == len(packages):
+                    raise
+                skipped = [p for p in packages if p in kit.get("alternatives", [])]
+                packages = primary
+                log(f"{kit_id}: leaving out {', '.join(skipped)}; it did not resolve")
+                wanted = _wanted(
+                    run(["apt-get", *debug, "install", "--print-uris", "-q", *options, *packages], timeout=600).stdout
+                )
+        except Refused as exc:
+            # apt may refuse before it prints a URI when the plan would change a held package: name the hold from
+            # the refusal, so the why is "the board update" or the administrator, not a bare dependency error.
+            blocking = _held_in_text(_said(exc), all_held)
+            if not blocking:
                 raise
-            skipped = [p for p in packages if p in kit.get("alternatives", [])]
-            packages = primary
-            log(f"{kit_id}: leaving out {', '.join(skipped)}; it did not resolve")
-            wanted = _wanted(
-                run(["apt-get", *debug, "install", "--print-uris", "-q", *options, *packages], timeout=600).stdout
-            )
+            _record_held_skipped(kit_id, held, blocking)
+            log(f"{kit_id}: cannot fetch: {', '.join(blocking)} is held and the plan needs to change it")
+            raise Refused(_held_refused(kit_id, blocking)) from exc
         plan_names = set()
         for f in wanted:
             try:
@@ -728,15 +789,8 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         blocking = sorted(plan_names & all_held)
         _record_held_skipped(kit_id, held, blocking)
         if blocking:
-            log(f"{kit_id}: cannot fetch: the administrator holds {', '.join(blocking)}, which the toolkit needs")
-            raise Refused(
-                M(
-                    "kits.fetch.held-dependency",
-                    "The {kit} toolkit needs packages the administrator holds: {packages}. The fetch cannot change them.",
-                    kit=kit_id,
-                    packages=blocking,
-                )
-            )
+            log(f"{kit_id}: cannot fetch: {', '.join(blocking)} is held and the plan needs to change it")
+            raise Refused(_held_refused(kit_id, blocking))
         _link_cached(wanted, stage)
         new_files = [f for f in wanted if not (stage / f).exists()]
         if new_files:

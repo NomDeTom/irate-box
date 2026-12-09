@@ -647,67 +647,61 @@ def _kits_behind():
 
 
 def _held_skipped():
-    """Packages a toolkit fetch left out because the administrator holds them (kits.held_skipped), so a fetch
-    that quietly caches less than the toolkit says is seen on Updates."""
+    """A toolkit fetch a hold blocks (kits.held_skipped's blocking), worded by the kind of hold: a board package
+    irate-box holds until a board update, or one the administrator holds. A fetch that only left holds out and
+    succeeded is normal operation and is log-only."""
     out = []
     try:
-        from irate_box.root import kits
+        from irate_box.root import kits, osupdates
 
+        board = set(osupdates.holds())
         for kit, rec in sorted(kits.held_skipped().items()):
-            packages = [p for p in (rec or {}).get("packages") or [] if isinstance(p, str)]
             blocking = [p for p in (rec or {}).get("blocking") or [] if isinstance(p, str)]
-            if blocking:
-                out.append(
-                    finding(
-                        f"parts-held-block:{kit}",
-                        M("update.parts-held-block.title", "A held package blocks a toolkit"),
-                        "problem",
-                        M(
-                            "update.parts-held-block.said",
-                            "The {kit} toolkit's fetch cannot go on: the administrator holds {packages}, which the "
-                            "toolkit needs.",
-                            kit=kit,
-                            packages=", ".join(blocking[:8]),
-                        ),
-                        M(
-                            "update.parts-held-block.why",
-                            "A hold is the administrator's decision. The toolkit is not cached while it stands.",
-                        ),
-                        M(
-                            "update.parts-held-block.fix",
-                            "Release the hold on Updates if the toolkit should be cached, or stop keeping it current.",
-                        ),
-                        evidence=blocking[:8],
-                        go=GO["toolkits"],
-                    )
-                )
-            if not packages:
+            if not blocking:
                 continue
+            held_board = sorted(set(blocking) & board)
+            held_admin = sorted(set(blocking) - board)
+            if held_board and held_admin:
+                said = M(
+                    "update.parts-held-block.both",
+                    "The {kit} toolkit's fetch cannot go on: irate-box holds {board} until a board update, and the "
+                    "administrator holds {administrator}.",
+                    kit=kit,
+                    board=", ".join(held_board[:8]),
+                    administrator=", ".join(held_admin[:8]),
+                )
+            elif held_board:
+                said = M(
+                    "update.parts-held-block.board",
+                    "The {kit} toolkit's fetch cannot go on: irate-box holds {packages} until a board update. "
+                    "Update the board first (Updates > Board).",
+                    kit=kit,
+                    packages=", ".join(held_board[:8]),
+                )
+            else:
+                said = M(
+                    "update.parts-held-block.admin",
+                    "The {kit} toolkit's fetch cannot go on: the administrator holds {packages}, which the toolkit "
+                    "needs.",
+                    kit=kit,
+                    packages=", ".join(held_admin[:8]),
+                )
             out.append(
                 finding(
-                    f"parts-held-skipped:{kit}",
-                    M("update.parts-held-skipped.title", "Held packages left out of a fetch"),
-                    "note",
+                    f"parts-held-block:{kit}",
+                    M("update.parts-held-block.title", "A held package blocks a toolkit"),
+                    "problem",
+                    said,
                     M(
-                        "update.parts-held-skipped.said",
-                        {
-                            "one": "{n} held package was left out of the {kit} toolkit's fetch: {packages}.",
-                            "other": "{n} held packages were left out of the {kit} toolkit's fetch: {packages}.",
-                        },
-                        n=len(packages),
-                        kit=kit,
-                        packages=", ".join(packages[:8]),
+                        "update.parts-held-block.why",
+                        "The toolkit is not cached while the hold stands, and the fetch runs again on its schedule.",
                     ),
                     M(
-                        "update.parts-held-skipped.why",
-                        "A hold is the administrator's decision. The toolkit's cache is complete for everything "
-                        "else. Release the hold to cache these too.",
+                        "update.parts-held-block.fix",
+                        "Update the board for a board hold, or release an administrator's hold on Updates, then "
+                        "refresh the toolkit.",
                     ),
-                    M(
-                        "update.parts-held-skipped.fix",
-                        "If the hold is no longer wanted, unhold the package on Updates, then refresh the toolkit.",
-                    ),
-                    evidence=packages[:8],
+                    evidence=blocking[:8],
                     go=GO["toolkits"],
                 )
             )

@@ -3475,21 +3475,78 @@ def _held():
     return {line.split(":")[0].strip() for line in (out.stdout or "").splitlines() if line.strip()}
 
 
+def _blocking_held(pkgs):
+    """The held packages apt's simulate names as needing a change for these updates. apt writes the package in its
+    solver or its held list, so a security update that needs a held dependency is named, not a bare exit code."""
+    if not pkgs:
+        return []
+    out = run("apt-get", "-s", "-q", "install", "--only-upgrade", *pkgs, timeout=180)
+    text = (out.stdout or "") + "\n" + (out.stderr or "")
+    held = _held()
+    return sorted(p for p in held if re.search(rf"(?<![a-z0-9+.-]){re.escape(p)}(?![a-z0-9+.-])", text))
+
+
+def _held_dependency(packages):
+    """The refusal for a security update that needs held packages changed, worded by the kind of hold."""
+    board = sorted(set(packages) & osupdates.holds())
+    admin = sorted(set(packages) - set(board))
+    if board and admin:
+        return M(
+            "security-fix.updates.held-both",
+            "The security updates need packages held for a board update ({board}) and by the administrator ({administrator}) "
+            "to change. Update the board first (Updates > Board), or release the administrator's hold.",
+            board=", ".join(board),
+            administrator=", ".join(admin),
+        )
+    if board:
+        return M(
+            "security-fix.updates.held-board",
+            "The security updates need board packages changed: {packages}. Update the board first (Updates > Board).",
+            packages=", ".join(board),
+        )
+    return M(
+        "security-fix.updates.held-admin",
+        "The security updates need packages held by the administrator changed: {packages}.",
+        packages=", ".join(admin),
+    )
+
+
 def _take(log, pkgs, install):
-    """The waiting security updates downloaded (the pattern's Fetch) or installed. A package the administrator
-    holds is left out: a hold is their decision, and apt refuses a plan that would change one under -y."""
+    """The waiting security updates downloaded (the pattern's Fetch) or installed. A package that is held is left
+    out: a board package is waiting in the board update, an administrator's hold is theirs to release. apt refuses
+    a plan that would change one under -y."""
+    board_set = osupdates.holds()
     held = sorted(set(pkgs) & _held())
+    board = sorted(set(held) & board_set)
+    admin = sorted(set(held) - board_set)
     if held:
         log.write(f"leaving out held packages: {', '.join(held)}\n")
         pkgs = [p for p in pkgs if p not in held]
-    if not pkgs:
-        if held:
-            return M(
-                "security-fix.updates.all-held",
-                "The waiting security updates are held by the administrator: {packages}.",
-                packages=held,
+    held_said = []
+    if board:
+        held_said.append(
+            M(
+                "security-fix.updates.board-held",
+                "Held for a board update: {packages}. They are waiting in the board update.",
+                packages=", ".join(board),
             )
+        )
+    if admin:
+        held_said.append(
+            M(
+                "security-fix.updates.admin-held",
+                "Held by the administrator: {packages}.",
+                packages=", ".join(admin),
+            )
+        )
+    if not pkgs:
+        if held_said:
+            return sentences(M("security-fix.updates.all-held", "Every waiting security update is held."), *held_said)
         return NONE_WAITING
+    blockers = sorted(set(_blocking_held(pkgs)) - set(held))
+    if blockers:
+        log.write(f"held packages the plan needs: {', '.join(blockers)}\n")
+        raise Refused(_held_dependency(blockers))
     argv = ["apt-get", "install", "-y", "--only-upgrade"] + (
         ["-o", "Dpkg::Options::=--force-confold"] if install else ["--download-only"]
     )
@@ -3517,15 +3574,8 @@ def _take(log, pkgs, install):
             },
             n=len(pkgs),
         )
-    if held:
-        return sentences(
-            done,
-            M(
-                "security-fix.updates.held-skipped",
-                "Held packages left out: {packages}.",
-                packages=held,
-            ),
-        )
+    if held_said:
+        return sentences(done, *held_said)
     return done
 
 

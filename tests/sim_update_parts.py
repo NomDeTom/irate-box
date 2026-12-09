@@ -28,6 +28,7 @@ os.environ.update(
     HUB_KERNEL_MODULES=str(modules),
     HUB_UNATTENDED_LOG=str(unattended),
     HUB_KITS_ROOT=str(T / "cache"),
+    HUB_BOARD_HOLDS=str(T / "board-holds.json"),
 )
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -285,6 +286,7 @@ check(
 
 # A package a toolkit fetch left out because the administrator holds it: said on Updates.
 (T / "cache").mkdir(exist_ok=True)
+(T / "board-holds.json").write_text(json.dumps({"packages": ["linux-headers-6.18.50+rpt-rpi-v8"]}))
 (T / "cache" / "held-skipped.json").write_text(
     json.dumps(
         {
@@ -305,11 +307,14 @@ check(
     found.get("parts-held-block:drivers"),
 )
 check(
-    "a held package left out of a fetch: a note on Updates, naming the kit and the package",
-    found["parts-held-skipped:drivers"]["status"] == "note"
-    and found["parts-held-skipped:drivers"]["summary"]["args"]["kit"] == "drivers"
-    and "linux-headers-6.18.50+rpt-rpi-v8" in found["parts-held-skipped:drivers"]["summary"]["args"]["packages"],
+    "a held package left out of a fetch is not a finding; only a blocking hold is",
+    "parts-held-skipped:drivers" not in found,
     found,
+)
+check(
+    "  a board hold is worded as waiting for the board update",
+    found["parts-held-block:drivers"]["summary"]["id"] == "update.parts-held-block.board",
+    found.get("parts-held-block:drivers"),
 )
 
 print("ok" if not fails else f"{fails} failure(s)")

@@ -58,6 +58,7 @@ os.environ.update(
     HUB_KITS_DEFS=str(T / "defs"),
     HUB_DPKG_STATUS=str(T / "dpkg-status"),
     HUB_POLICY_RC=str(T / "policy-rc.d"),
+    HUB_BOARD_HOLDS=str(T / "board-holds.json"),
 )
 sys.path.insert(0, str(REPO))
 from irate_box.msg import args_of, ids
@@ -1653,7 +1654,7 @@ except kits.Refused as exc:
 check(
     "a held dependency blocks the fetch, and the refusal names it",
     blocked is not None
-    and (getattr(blocked, "message", {}) or {}).get("args", {}).get("packages") == ["libpython3.13"]
+    and "libpython3.13" in ((getattr(blocked, "message", {}) or {}).get("args", {}).get("packages") or "")
     and any("libpython3.13" in line for line in blocked_log),
     blocked,
 )
@@ -1665,6 +1666,44 @@ check(
 HELD.clear()
 kits.fetch("small", budget_mb=10, log=lambda *a: None)
 check("  and a later fetch with no hold clears it", "small" not in kits.held_skipped(), kits.held_skipped())
+
+
+# apt may refuse before printing any URI (a held dependency the solver cannot satisfy): name the hold from the
+# refusal, not a bare dependency error.
+def refuses(cmd, **kw):
+    if Path(cmd[0]).name == "apt-get" and "install" in cmd and "--print-uris" in cmd:
+        raise kits.Refused(
+            kits.M(
+                "kits.command.failed-said",
+                "{tool} failed: {detail}",
+                tool="apt-get install",
+                detail="E: Unable to satisfy dependencies.; app:armhf Depends libpython3.13 (>= 2.0)",
+            )
+        )
+    return fake(cmd, **kw)
+
+
+HELD.add("libpython3.13")
+kits.run = refuses
+try:
+    kits.fetch("small", budget_mb=10, log=lambda *a: None)
+    ref_refused = None
+except kits.Refused as exc:
+    ref_refused = exc
+check(
+    "apt refusing before any URI still names the hold",
+    ref_refused is not None
+    and "libpython3.13" in ((getattr(ref_refused, "message", {}) or {}).get("args", {}).get("packages") or ""),
+    ref_refused,
+)
+check(
+    "  and records it as blocking",
+    (kits.held_skipped().get("small") or {}).get("blocking") == ["libpython3.13"],
+    kits.held_skipped(),
+)
+HELD.clear()
+kits.run = fake
+kits._record_held_skipped("small", [])
 
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
