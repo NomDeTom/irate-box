@@ -20,6 +20,9 @@ if [ "$name" = "boot-confirm" ]; then
 	name=hub_control
 	set -- boot-confirm "$@"
 fi
+if [ "$name" = "logrotate-repair" ]; then
+	name=logrotate_repair
+fi
 for part in hub library root; do
 	if [ -f "$here/irate_box/$part/$name.py" ]; then
 		exec python3 -c 'import faulthandler, runpy, signal, sys, threading, traceback

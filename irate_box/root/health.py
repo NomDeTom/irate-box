@@ -8325,6 +8325,7 @@ def _package_findings(damaged, scope):
         except OSError:
             changed.append(item)  # unreadable: not the 0xFF a card returns
     out = []
+    logrotate_broken = any(item.get("logrotate") for item in broken)
     if broken:
         out.append(
             finding(
@@ -8351,9 +8352,27 @@ def _package_findings(damaged, scope):
                     "deleting it. The card is suspect: check it with the Housecall doctor.",
                 ),
                 notes=[n for n in (_housecall_note(),) if n],
-                commands=[f"sudo {CODE}/irate-box housecall --this-card"]
-                if (CODE / "irate_box/root/housecall.py").exists()
-                else [],
+                commands=(
+                    [f"sudo {CODE}/irate-box housecall --this-card"]
+                    if (CODE / "irate_box/root/housecall.py").exists()
+                    else []
+                )
+                + ([f"sudo {CODE}/irate-box logrotate-repair"] if logrotate_broken else []),
+                actions=(
+                    [
+                        action(
+                            "logrotate-repair",
+                            M("packages.logrotate-repair", "Repair logrotate's configs"),
+                            M(
+                                "packages.logrotate-repair.confirm",
+                                "This writes each damaged logrotate config back from its package or its writer, then "
+                                "checks it with logrotate -d.",
+                            ),
+                        )
+                    ]
+                    if logrotate_broken
+                    else []
+                ),
                 evidence=[r["path"] for r in broken],
                 go=GO_CARD_WRITES,
             )
@@ -9460,6 +9479,18 @@ def check_logrotate():
                 "-d again.",
             ),
             evidence=errors[:5],
+            commands=[f"sudo {CODE}/irate-box logrotate-repair"],
+            actions=[
+                action(
+                    "logrotate-repair",
+                    M("logrotate.repair", "Repair logrotate's configs"),
+                    M(
+                        "logrotate.repair.confirm",
+                        "This writes each damaged logrotate config back from its package or its writer, then checks "
+                        "it with logrotate -d.",
+                    ),
+                )
+            ],
             go=GO_CARD_WRITES,
         )
     ]
@@ -9725,6 +9756,10 @@ def doctor_settings():
 def fix(choice):
     if not CHOICES_RE.fullmatch(choice):
         raise Refused(M("repair.unknown", "The Box doctor has no repair called {choice}.", choice=choice))
+    if choice == "logrotate-repair":
+        from irate_box.root import restore
+
+        return restore.logrotate_repair()
     from irate_box.root import hardware
 
     if hardware.handles(choice):
