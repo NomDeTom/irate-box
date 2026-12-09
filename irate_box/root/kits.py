@@ -597,6 +597,16 @@ def _first_apt_error(text):
     return (lines[0] if lines else "apt gave no reason")[:300]
 
 
+def _failure_why(exc):
+    """A failure's reason for the doctor: apt's first E: line when it gave one, else the exception's type and
+    message, so a bug in the fetch is recorded too, not only apt's refusals."""
+    text = _said(exc)
+    m = re.search(r"E: [^\n;]+", text or "")
+    if m:
+        return m.group(0).strip()[:300]
+    return f"{type(exc).__name__}: {exc}"[:300]
+
+
 def _said(exc):
     """A refusal's English sentence."""
     message = getattr(exc, "message", None)
@@ -966,14 +976,14 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
                 why=kitdefs.why_left_out(kit, left_out, no_candidate),
             ),
         )
-    except (Refused, OSError, subprocess.SubprocessError) as exc:
+    except Exception as exc:  # noqa: BLE001 - every failure is recorded, then re-raised unchanged
         with contextlib.suppress(OSError):
             _record_fetch(
                 kit_id,
                 {
                     "state": "failed",
                     "at": time.time(),
-                    "why": _first_apt_error(_said(exc)),
+                    "why": _failure_why(exc),
                     "base": base_said,
                     "fetched_only": fetched_only,
                 },
