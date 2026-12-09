@@ -278,6 +278,7 @@ check("and the old filtered status is refused, as the box was", r.returncode != 
 # The update doctor's findings for the same failure modes, from the real diagnostics above and a
 # check that named no package.
 from irate_box.root import hub_control as H
+from irate_box.root import health as Health
 
 (T / "cache").mkdir(exist_ok=True)
 (T / "cache" / "fetch-diagnostics.json").write_text(
@@ -332,6 +333,19 @@ check(
     and d.get("summary", {}).get("args", {}).get("why") == "E: The package lists could not be parsed.",
     d,
 )
+
+box = Health.check_toolkit_fetch()
+one = box[0] if len(box) == 1 else {}
+check(
+    "box doctor: one summary for the failed fetches, naming them and pointing to the Updates doctor",
+    len(box) == 1
+    and one.get("status") == "problem"
+    and {"recovery", "symbols"} <= set((one.get("summary", {}).get("args", {}).get("kits") or "").split(", "))
+    and bool(one.get("go")),
+    box,
+)
+(T / "cache" / "fetch-diagnostics.json").write_text("{}")
+check("box doctor: nothing when no fetch is notable", Health.check_toolkit_fetch() == [])
 
 print(f"\n{fails} failure(s)")
 sys.exit(1 if fails else 0)

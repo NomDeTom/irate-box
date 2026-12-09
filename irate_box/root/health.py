@@ -9334,6 +9334,65 @@ def check_living_will():
     return out
 
 
+def check_toolkit_fetch():
+    """One summary for a toolkit fetch that failed, or that left base packages out of its plan, from the
+    diagnostics the fetch records (kits.fetch_diagnostics). The Updates doctor has the detail; this is so a
+    fetch failing on the librarian's timer is seen without opening that page."""
+    from irate_box.root import kits
+
+    failed, dropped = [], []
+    for kit, rec in sorted(kits.fetch_diagnostics().items()):
+        if not isinstance(rec, dict):
+            continue
+        base = rec.get("base") if isinstance(rec.get("base"), dict) else {}
+        if rec.get("state") == "failed":
+            failed.append(kit)
+        elif base.get("dropped") or base.get("check_failed"):
+            dropped.append(kit)
+    if not failed and not dropped:
+        return []
+    title = M("toolkit-fetch.title", "Toolkit fetches")
+    why = M(
+        "toolkit-fetch.why",
+        "A fetch runs on the librarian's timer. Left unseen, the toolkit's cache stops at its last good download.",
+    )
+    fix = M("toolkit-fetch.fix", "Open the Updates doctor and read its toolkit fetch finding.")
+    evidence = [f"{kit}: {'failed' if kit in failed else 'base packages dropped'}" for kit in failed + dropped]
+    if failed:
+        return [
+            finding(
+                "toolkit-fetch",
+                title,
+                "problem",
+                M(
+                    "toolkit-fetch.failed",
+                    "A toolkit fetch failed: {kits}. The Updates doctor has the detail.",
+                    kits=", ".join(failed + dropped),
+                ),
+                why,
+                fix,
+                evidence=evidence,
+                go=GO_UPDATES,
+            )
+        ]
+    return [
+        finding(
+            "toolkit-fetch",
+            title,
+            "note",
+            M(
+                "toolkit-fetch.dropped",
+                "A toolkit fetch left base packages out of its plan: {kits}. The Updates doctor has the detail.",
+                kits=", ".join(dropped),
+            ),
+            why,
+            fix,
+            evidence=evidence,
+            go=GO_UPDATES,
+        )
+    ]
+
+
 def scan(quick=False):
     """Every check. quick is the usual run: the builds' size kept from the last full run rather than walked (the
     Lyra's slow step: 132.6 of a 143.5 s run), and the books' headers without opening each in Kiwix. Each check's
@@ -9379,6 +9438,7 @@ def scan(quick=False):
         check_idle,
         check_usb_filesystems,
         check_package_files,
+        check_toolkit_fetch,
         check_hardening,
         check_living_will,
         check_boards,
