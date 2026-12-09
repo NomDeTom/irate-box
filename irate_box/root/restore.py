@@ -339,7 +339,7 @@ def _file_for_conffile(path, package, version, md5):
         candidates += [p for p in sorted(pkgcache.CACHE.glob(f"{package}_*.deb")) if p not in candidates]
     for deb in candidates:
         data = _file_from_deb(deb, path)
-        if data is not None and md5 and hashlib.md5(data).hexdigest() == md5:
+        if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
             return data
     work = Path(tempfile.mkdtemp(prefix="logrotate-dl-"))
     try:
@@ -347,7 +347,7 @@ def _file_for_conffile(path, package, version, md5):
             run("apt-get", "download", f"{package}={version}", cwd=work, timeout=600)
         for deb in sorted(work.glob("*.deb")):
             data = _file_from_deb(deb, path)
-            if data is not None and md5 and hashlib.md5(data).hexdigest() == md5:
+            if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
                 return data
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -373,7 +373,7 @@ def logrotate_repair(conf=None, directory=None):
             if package:
                 md5 = _conffile_md5(path, package)
                 data = _file_for_conffile(path, package, _installed_version(package), md5)
-                if data is not None and md5 and hashlib.md5(data).hexdigest() == md5:
+                if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
                     from_bytes(path, data, expect=_sha(data))
                     out.append(f"{path}: restored from {package}'s installed version")
                 elif path == conf:
