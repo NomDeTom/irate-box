@@ -317,21 +317,34 @@ def held_packages():
 
 
 def held_skipped():
-    """What each kit's last fetch left out because the administrator holds it: {kit: {at, packages}}."""
+    """What each kit's last fetch left out or could not plan because the administrator holds it:
+    {kit: {at, packages, blocking}}."""
     data = _read(HELD_SKIPPED, {})
     return data if isinstance(data, dict) else {}
 
 
-def _record_held_skipped(kit_id, packages):
-    """Set (or with none clear) what the kit's fetch left out as held. Writes only when it changes."""
+def _record_held_skipped(kit_id, packages, blocking=()):
+    """Set (or with neither clear) what the kit's fetch left out as held, and what blocked it. Writes only when
+    the finding changes: a new time alone keeps the record it had, so the same fetch writes nothing."""
     data = held_skipped()
-    before = dict(data)
+    old = data.get(kit_id)
+    record = {}
     if packages:
-        data[kit_id] = {"at": time.time(), "packages": sorted(packages)}
-    else:
-        data.pop(kit_id, None)
-    if data != before:
-        _write(HELD_SKIPPED, data)
+        record["packages"] = sorted(packages)
+    if blocking:
+        record["blocking"] = sorted(blocking)
+    if not record:
+        if kit_id in data:
+            data.pop(kit_id)
+            _write(HELD_SKIPPED, data)
+        return
+    record["at"] = time.time()
+    if isinstance(old, dict) and {k: v for k, v in old.items() if k != "at"} == {
+        k: v for k, v in record.items() if k != "at"
+    }:
+        return  # the same finding: keep its time, write nothing
+    data[kit_id] = record
+    _write(HELD_SKIPPED, data)
 
 
 def _kit_added(state, but=None):
@@ -660,12 +673,13 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         _base_status(status, leave_out)
         base = {ln[len("Package: ") :] for ln in status.read_text().splitlines() if ln.startswith("Package: ")}
         packages, left_out, covered = _packages(kit, fetching=True)
-        held = sorted(set(packages) & held_packages())
+        all_held = held_packages()
+        held = sorted(set(packages) & all_held)
         if held:
             packages = [p for p in packages if p not in held]
             log(f"{kit_id}: leaving out {', '.join(held)}; the administrator holds them")
-        _record_held_skipped(kit_id, held)
         if not packages:
+            _record_held_skipped(kit_id, held)
             raise Refused(
                 M(
                     "kits.fetch.all-held",
@@ -704,6 +718,24 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
             log(f"{kit_id}: leaving out {', '.join(skipped)}; it did not resolve")
             wanted = _wanted(
                 run(["apt-get", *debug, "install", "--print-uris", "-q", *options, *packages], timeout=600).stdout
+            )
+        plan_names = set()
+        for f in wanted:
+            try:
+                plan_names.add(_deb_file(f)["name"])
+            except (ValueError, KeyError):
+                continue
+        blocking = sorted(plan_names & all_held)
+        _record_held_skipped(kit_id, held, blocking)
+        if blocking:
+            log(f"{kit_id}: cannot fetch: the administrator holds {', '.join(blocking)}, which the toolkit needs")
+            raise Refused(
+                M(
+                    "kits.fetch.held-dependency",
+                    "The {kit} toolkit needs packages the administrator holds: {packages}. The fetch cannot change them.",
+                    kit=kit_id,
+                    packages=blocking,
+                )
             )
         _link_cached(wanted, stage)
         new_files = [f for f in wanted if not (stage / f).exists()]

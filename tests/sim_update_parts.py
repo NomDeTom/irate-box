@@ -286,9 +286,24 @@ check(
 # A package a toolkit fetch left out because the administrator holds it: said on Updates.
 (T / "cache").mkdir(exist_ok=True)
 (T / "cache" / "held-skipped.json").write_text(
-    json.dumps({"drivers": {"at": 1, "packages": ["linux-headers-6.18.50+rpt-rpi-v8"]}})
+    json.dumps(
+        {
+            "drivers": {
+                "at": 1,
+                "packages": ["linux-headers-6.18.50+rpt-rpi-v8"],
+                "blocking": ["linux-headers-6.18.50+rpt-rpi-v8"],
+            }
+        }
+    )
 )
 found = ids(partswatch._held_skipped())
+check(
+    "a held package that blocks a fetch: a problem on Updates, naming the kit and the hold",
+    found["parts-held-block:drivers"]["status"] == "problem"
+    and found["parts-held-block:drivers"]["summary"]["args"]["kit"] == "drivers"
+    and "linux-headers-6.18.50+rpt-rpi-v8" in found["parts-held-block:drivers"]["summary"]["args"]["packages"],
+    found.get("parts-held-block:drivers"),
+)
 check(
     "a held package left out of a fetch: a note on Updates, naming the kit and the package",
     found["parts-held-skipped:drivers"]["status"] == "note"

@@ -1629,5 +1629,42 @@ HELD.clear()
 kits.fetch("small", budget_mb=10, log=lambda *a: None)
 check("  a later fetch with no hold clears the record", "small" not in kits.held_skipped(), kits.held_skipped())
 
+# The same finding with a new time must not rewrite the card.
+kits._record_held_skipped("small", ["gdb"])
+before = kits.held_skipped().get("small")
+mtime = kits.HELD_SKIPPED.stat().st_mtime_ns
+kits._record_held_skipped("small", ["gdb"])
+check(
+    "held-skipped: the same finding with a new time writes nothing and keeps its time",
+    kits.held_skipped().get("small") == before and kits.HELD_SKIPPED.stat().st_mtime_ns == mtime,
+    kits.held_skipped().get("small"),
+)
+kits._record_held_skipped("small", [])
+
+# A held package pulled in as a dependency still stops apt under -y: the fetch names the hold and records it.
+HELD.add("libpython3.13")  # gdb needs it, and it is not in the kit's top-level list
+kits.run = fake
+blocked_log = []
+try:
+    kits.fetch("small", budget_mb=10, log=blocked_log.append)
+    blocked = None
+except kits.Refused as exc:
+    blocked = exc
+check(
+    "a held dependency blocks the fetch, and the refusal names it",
+    blocked is not None
+    and (getattr(blocked, "message", {}) or {}).get("args", {}).get("packages") == ["libpython3.13"]
+    and any("libpython3.13" in line for line in blocked_log),
+    blocked,
+)
+check(
+    "  the blocking hold is recorded for the Updates doctor",
+    (kits.held_skipped().get("small") or {}).get("blocking") == ["libpython3.13"],
+    kits.held_skipped(),
+)
+HELD.clear()
+kits.fetch("small", budget_mb=10, log=lambda *a: None)
+check("  and a later fetch with no hold clears it", "small" not in kits.held_skipped(), kits.held_skipped())
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

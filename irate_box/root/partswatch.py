@@ -655,6 +655,32 @@ def _held_skipped():
 
         for kit, rec in sorted(kits.held_skipped().items()):
             packages = [p for p in (rec or {}).get("packages") or [] if isinstance(p, str)]
+            blocking = [p for p in (rec or {}).get("blocking") or [] if isinstance(p, str)]
+            if blocking:
+                out.append(
+                    finding(
+                        f"parts-held-block:{kit}",
+                        M("update.parts-held-block.title", "A held package blocks a toolkit"),
+                        "problem",
+                        M(
+                            "update.parts-held-block.said",
+                            "The {kit} toolkit's fetch cannot go on: the administrator holds {packages}, which the "
+                            "toolkit needs.",
+                            kit=kit,
+                            packages=", ".join(blocking[:8]),
+                        ),
+                        M(
+                            "update.parts-held-block.why",
+                            "A hold is the administrator's decision. The toolkit is not cached while it stands.",
+                        ),
+                        M(
+                            "update.parts-held-block.fix",
+                            "Release the hold on Updates if the toolkit should be cached, or stop keeping it current.",
+                        ),
+                        evidence=blocking[:8],
+                        go=GO["toolkits"],
+                    )
+                )
             if not packages:
                 continue
             out.append(
