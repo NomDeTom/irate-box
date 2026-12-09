@@ -8143,6 +8143,14 @@ def _git_blob(path):
     return sha.hexdigest()
 
 
+def _reads_bad_text(path, limit=8 << 20):
+    """Whether the file holds a byte text cannot (NUL or 0xFF) or is not UTF-8: a card that lost a write, in a file
+    that is text by design. The one past-cache reader, shared with the repair (restore.reads_bad_text)."""
+    from irate_box.root import restore
+
+    return restore.reads_bad_text(path, limit)
+
+
 def _git_tree():
     """irate-box's files at the installed commit, as {relative path: blob SHA-1}, from the updater's checkout; or
     (None, message) when the commit or the checkout is not there to check against."""
@@ -8199,6 +8207,59 @@ ARMBIAN_BY_DESIGN = re.compile(
 )
 
 
+# Logrotate's configs are text: armbian-ramlog edits them, but a byte text cannot have is a card's damage.
+LOGROTATE_CONFIG = re.compile(r"^/etc/logrotate\.conf$|^/etc/logrotate\.d/[^/]+$")
+LOGROTATE_CONF = Path(os.environ.get("HUB_LOGROTATE_CONF", "/etc/logrotate.conf"))
+LOGROTATE_DIR = Path(os.environ.get("HUB_LOGROTATE_DIR", "/etc/logrotate.d"))
+
+
+def _logrotate_files():
+    """Every logrotate config the box reads: the main file and each regular file in the drop-in folder, whether a
+    package owns it or not (irate-box's own pages entry, and Armbian's hardware monitor, are not packaged)."""
+    out = []
+    if LOGROTATE_CONF.is_file():
+        out.append(str(LOGROTATE_CONF))
+    if LOGROTATE_DIR.is_dir():
+        for path in sorted(LOGROTATE_DIR.iterdir()):
+            if path.is_file() and not path.is_symlink():
+                out.append(str(path))
+    return out
+
+
+def _is_package_conffile(path):
+    """Whether dpkg owns the file and lists it among its conffiles. An unpackaged file (irate-box's pages entry,
+    Armbian's hardware monitor) is not."""
+    from irate_box.root import restore
+
+    said = run("dpkg", "-S", str(path), timeout=60)
+    if said.returncode:
+        return False
+    package = said.stdout.split(":", 1)[0].split(",")[0].strip()
+    return restore.is_conffile(path, package)
+
+
+def _logrotate_damage():
+    """The logrotate configs that are not valid text. Armbian's hardware optimisation rewrites every one with
+    sed -i at each boot, so a boot whose writes are lost leaves them all as 0xFF. Read each one, packaged or not,
+    so the finding names them all rather than only the files dpkg happens to list, and mark whether a package
+    owns it (a packaged conffile is restored from its .deb, an unpackaged one from its generator)."""
+    out = []
+    for path in _logrotate_files():
+        try:
+            if not _reads_bad_text(path):
+                continue
+        except OSError:
+            continue
+        out.append({"path": path, "conffile": _is_package_conffile(path), "logrotate": True})
+    return out
+
+
+def _with_logrotate(damaged):
+    """dpkg --verify's items plus the logrotate configs read directly, each path once."""
+    known = {item.get("path") for item in damaged}
+    return list(damaged) + [item for item in _logrotate_damage() if item["path"] not in known]
+
+
 def _by_design(path):
     return bool(CHANGED_BY_DESIGN.fullmatch(path) or (ARMBIAN_RELEASE.exists() and ARMBIAN_BY_DESIGN.fullmatch(path)))
 
@@ -8210,10 +8271,20 @@ def _package_findings(damaged, scope):
     broken, changed, conffiles, expected = [], [], [], 0
     for item in damaged:
         path = Path(item["path"])
+        if item.get("logrotate"):
+            # Read directly from the drop-in folder: a config no package owns, or one dpkg does not list.
+            try:
+                if path.exists() and _reads_bad_text(path):
+                    broken.append(item)
+            except OSError:
+                pass
+            continue
         if _by_design(item["path"]):
             try:
-                if path.exists() and _reads_all_ff(path):
-                    broken.append(item)  # changed by design, but this is a card's 0xFF: damage
+                if path.exists() and (
+                    _reads_all_ff(path) or (LOGROTATE_CONFIG.fullmatch(item["path"]) and _reads_bad_text(path))
+                ):
+                    broken.append(item)  # changed by design, but this is a card's damage
                     continue
             except OSError:
                 pass
@@ -8232,6 +8303,7 @@ def _package_findings(damaged, scope):
         except OSError:
             changed.append(item)  # unreadable: not the 0xFF a card returns
     out = []
+    logrotate_broken = any(item.get("logrotate") for item in broken)
     if broken:
         out.append(
             finding(
@@ -8253,13 +8325,32 @@ def _package_findings(damaged, scope):
                 ),
                 M(
                     "packages.damaged.fix",
-                    "Replace the SD card, then reinstall the damaged packages. The Housecall doctor can examine the "
-                    "whole card first.",
+                    "Repair the files from the repair action here: a packaged file comes back from its .deb, and a "
+                    "generated one is rewritten by its own writer. Move a file aside as name.damaged rather than "
+                    "deleting it. The card is suspect: check it with the Housecall doctor.",
                 ),
                 notes=[n for n in (_housecall_note(),) if n],
-                commands=[f"sudo {CODE}/irate-box housecall --this-card"]
-                if (CODE / "irate_box/root/housecall.py").exists()
-                else [],
+                commands=(
+                    [f"sudo {CODE}/irate-box housecall --this-card"]
+                    if (CODE / "irate_box/root/housecall.py").exists()
+                    else []
+                )
+                + ([f"sudo {CODE}/irate-box logrotate-repair"] if logrotate_broken else []),
+                actions=(
+                    [
+                        action(
+                            "logrotate-repair",
+                            M("packages.logrotate-repair", "Repair logrotate's configs"),
+                            M(
+                                "packages.logrotate-repair.confirm",
+                                "This writes each damaged logrotate config back from its package or its writer, then "
+                                "checks it with logrotate -d.",
+                            ),
+                        )
+                    ]
+                    if logrotate_broken
+                    else []
+                ),
                 evidence=[r["path"] for r in broken],
                 go=GO_CARD_WRITES,
             )
@@ -8473,10 +8564,10 @@ def check_package_files(quick=False):
         ):
             return cached["findings"]
         packages = startup_packages()
-        found = _package_findings(_dpkg_verify(packages), packages)
+        found = _package_findings(_with_logrotate(_dpkg_verify(packages)), packages)
         _write_package_cache(found)
         return found
-    found = _package_findings(_dpkg_verify(), ()) + _tree_findings()
+    found = _package_findings(_with_logrotate(_dpkg_verify()), ()) + _tree_findings()
     _write_package_cache(found)
     return found
 
@@ -9334,6 +9425,55 @@ def check_living_will():
     return out
 
 
+def check_logrotate():
+    """Log rotation stopping: logrotate's own debug run names each refused file and the error it gave (its text
+    is /etc/logrotate.conf:1 lines must begin with a keyword, and so on). The package-file check names the damage
+    and the repair; this says the symptom, because while logrotate refuses a file the box's logs do not rotate."""
+    out = run("logrotate", "-d", str(LOGROTATE_CONF), timeout=120)
+    text = (out.stdout or "") + "\n" + (out.stderr or "")
+    errors = [line.strip() for line in text.splitlines() if line.strip().startswith("error:")]
+    if not errors:
+        return []
+    return [
+        finding(
+            "logrotate",
+            M("logrotate.title", "Log rotation"),
+            "problem",
+            M(
+                "logrotate.failed",
+                {
+                    "one": "Log rotation is stopped: logrotate refused {n} file.",
+                    "other": "Log rotation is stopped: logrotate refused {n} files.",
+                },
+                n=len(errors),
+            ),
+            M(
+                "logrotate.why",
+                "While logrotate refuses a file, the box's logs are not rotated and can fill the card.",
+            ),
+            M(
+                "logrotate.fix",
+                "Repair the refused files with the repair action on the package-files finding, then run logrotate "
+                "-d again.",
+            ),
+            evidence=errors[:5],
+            commands=[f"sudo {CODE}/irate-box logrotate-repair"],
+            actions=[
+                action(
+                    "logrotate-repair",
+                    M("logrotate.repair", "Repair logrotate's configs"),
+                    M(
+                        "logrotate.repair.confirm",
+                        "This writes each damaged logrotate config back from its package or its writer, then checks "
+                        "it with logrotate -d.",
+                    ),
+                )
+            ],
+            go=GO_CARD_WRITES,
+        )
+    ]
+
+
 def check_toolkit_fetch():
     """One summary for a toolkit fetch that failed, from the diagnostics the fetch records
     (kits.fetch_diagnostics). The Updates doctor has the detail; this is so a fetch failing on the librarian's
@@ -9414,6 +9554,7 @@ def scan(quick=False):
         check_idle,
         check_usb_filesystems,
         check_package_files,
+        check_logrotate,
         check_toolkit_fetch,
         check_hardening,
         check_living_will,
@@ -9629,6 +9770,21 @@ def doctor_settings():
 def fix(choice):
     if not CHOICES_RE.fullmatch(choice):
         raise Refused(M("repair.unknown", "The Box doctor has no repair called {choice}.", choice=choice))
+    if choice == "logrotate-repair":
+        from irate_box.root import restore
+
+        lines = restore.logrotate_repair()
+        if not restore.logrotate_ok(lines):
+            raise Refused(
+                M(
+                    "repair.logrotate.failed",
+                    "Logrotate's configs are not all repaired: {lines}",
+                    lines=" ".join(
+                        line for line in lines if "not repaired" in line or line.startswith("logrotate -d:")
+                    )[:300],
+                )
+            )
+        return lines
     from irate_box.root import hardware
 
     if hardware.handles(choice):

@@ -29,6 +29,7 @@ import secrets
 import shutil
 import stat
 import subprocess  # Fixed argv, trusted executables, no shell. # nosec B404
+import tempfile
 from pathlib import Path
 
 from irate_box.msg import M, Refused
@@ -257,3 +258,170 @@ def from_package(target, package=None):
             )
         )
     return M("restore.package.done", "The package {package} was installed again.", package=package)
+
+
+# --- logrotate's configs: the repair the Box doctor offers and irate-box logrotate-repair runs --------------
+LOGROTATE_CONF = Path(os.environ.get("HUB_LOGROTATE_CONF", "/etc/logrotate.conf"))
+LOGROTATE_DIR = Path(os.environ.get("HUB_LOGROTATE_DIR", "/etc/logrotate.d"))
+# The two configs no package owns: each written exactly as its own writer writes it.
+GENERATED_LOGROTATE = {
+    "irate-box-pages": (
+        "# Written by irate-box install.sh: the page loads the hub's use heatmap reads (pagehistory.py).\n"
+        "/run/irate-box/pagelog/pages.log {\n"
+        "\tsize 1M\n\trotate 0\n\tcopytruncate\n\tmissingok\n\tnotifempty\n}\n"
+    ),
+    "armbian-hardware-monitor": (
+        "/var/log/armbian-hardware-monitor.log {\n  rotate 12\n  weekly\n  compress\n  missingok\n  notifempty\n}\n"
+    ),
+}
+
+
+def reads_bad_text(path, limit=8 << 20):
+    """A byte text cannot have (NUL or 0xFF), or not UTF-8: a card that lost a write, in a text file. Read past
+    the page cache, as health._reads_all_ff does: a file the card now holds as 0xFF must not be read from the copy
+    the box still has in memory, or the doctor flags damage the repair then skips. The one reader, shared by the
+    Box doctor and the repair."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except (AttributeError, OSError):
+            pass
+        chunks, left = [], limit
+        while left > 0:
+            chunk = os.read(fd, min(1 << 20, left))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if not data:
+        return False
+    if b"\x00" in data or b"\xff" in data:
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def _not_text(path):
+    return reads_bad_text(path)
+
+
+def _package_of(path):
+    said = run("dpkg", "-S", str(path), timeout=60)
+    if said.returncode:
+        return None
+    return said.stdout.split(":", 1)[0].split(",")[0].strip()
+
+
+def _installed_version(package):
+    said = run("dpkg-query", "-W", "-f=${Version}", package, timeout=60)
+    return said.stdout.strip() if said.returncode == 0 else ""
+
+
+def _conffile_md5(path, package):
+    said = run("dpkg-query", "-W", "-f=${Conffiles}\n", package, timeout=60)
+    for line in (said.stdout or "").splitlines():
+        parts = line.split()
+        if parts[:1] == [str(path)] and len(parts) > 1:
+            return parts[1]
+    return None
+
+
+def _file_from_deb(deb, target):
+    """The file target from a .deb's payload, or None."""
+    work = Path(tempfile.mkdtemp(prefix="logrotate-deb-"))
+    try:
+        said = run("dpkg-deb", "-x", str(deb), str(work), timeout=120)
+        if said.returncode:
+            return None
+        path = work / Path(str(target)).relative_to("/")
+        return path.read_bytes() if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _file_for_conffile(path, package, version, md5):
+    """The file from the package's .deb, checked against dpkg's recorded md5: the installed version from pkgcache
+    or its download first, then any cached version whose file matches. None when none matches."""
+    from irate_box.root import pkgcache
+
+    candidates = list(pkgcache._installed_in_cache({package: version}).values()) if version else []
+    if pkgcache.CACHE.is_dir():
+        candidates += [p for p in sorted(pkgcache.CACHE.glob(f"{package}_*.deb")) if p not in candidates]
+    for deb in candidates:
+        data = _file_from_deb(deb, path)
+        if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
+            return data
+    work = Path(tempfile.mkdtemp(prefix="logrotate-dl-"))
+    try:
+        if version:
+            run("apt-get", "download", f"{package}={version}", cwd=work, timeout=600)
+        for deb in sorted(work.glob("*.deb")):
+            data = _file_from_deb(deb, path)
+            if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
+                return data
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return None
+
+
+def logrotate_repair(conf=None, directory=None):
+    """Every logrotate config that is not valid text put back: a package's conffile from its .deb when dpkg's md5
+    matches (else apt-get --reinstall with --force-confmiss), the two unpackaged ones from their writers, and
+    anything else moved aside as name.damaged. /etc/logrotate.conf is never moved aside. Then logrotate -d runs.
+    Returns English lines: what each file got, and the debug run's answer."""
+    conf = Path(conf or LOGROTATE_CONF)
+    directory = Path(directory or LOGROTATE_DIR)
+    out = []
+    files = [conf]
+    if directory.is_dir():
+        files += sorted(p for p in directory.iterdir() if p.is_file() and not p.is_symlink())
+    for path in files:
+        if not path.exists() or not _not_text(path):
+            continue
+        try:
+            package = _package_of(path)
+            if package:
+                md5 = _conffile_md5(path, package)
+                data = _file_for_conffile(path, package, _installed_version(package), md5)
+                if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
+                    from_bytes(path, data, expect=_sha(data))
+                    out.append(f"{path}: restored from {package}'s installed version")
+                else:
+                    # from_package moves it aside only for the reinstall and puts it back if apt fails, so even
+                    # the main file is never left missing.
+                    from_package(path, package)
+                    out.append(f"{path}: reinstalled from {package}")
+            elif path.name in GENERATED_LOGROTATE:
+                data = GENERATED_LOGROTATE[path.name].encode()
+                from_bytes(path, data, expect=_sha(data))
+                out.append(f"{path}: regenerated as {path.name}'s writer makes it")
+            elif path == conf:
+                out.append(f"{path}: it has no package and no generator, so the main file was left in place")
+            else:
+                kept = _damaged(path)
+                os.replace(path, kept)
+                out.append(f"{path}: moved aside as {kept.name}")
+        except (OSError, Refused) as exc:
+            out.append(f"{path}: not repaired: {exc}")
+    report = run("logrotate", "-d", str(conf), timeout=120)
+    errors = [
+        line.strip()
+        for line in ((report.stdout or "") + "\n" + (report.stderr or "")).splitlines()
+        if line.strip().startswith("error:")
+    ]
+    out.append("logrotate -d: no errors." if not errors else "logrotate -d: " + "; ".join(errors[:3]))
+    return out
+
+
+def logrotate_ok(lines):
+    """Whether a repair's lines say it worked: no file "not repaired", and logrotate -d's last word is no errors."""
+    return bool(lines) and lines[-1].endswith("no errors.") and not any("not repaired" in line for line in lines)

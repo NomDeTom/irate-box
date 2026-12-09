@@ -27,4 +27,5 @@ CHOICES_RE = re.compile(
     r"|^crashwatch-boot-journal:(off|15min|1h)$"
     r"|^autoupdate-set:(0|6|24|168)-[0-2]$"
     r"|^card-ram:[A-Za-z0-9@._-]{1,128}\.service:[0-7]$|^card-ram-off:[A-Za-z0-9@._-]{1,128}\.service:[0-7]$|^card-ram-apply$"
+    r"|^logrotate-repair$"
 )
