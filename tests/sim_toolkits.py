@@ -192,6 +192,15 @@ def fake(cmd, timeout=0, check=True, env=None):
     if name == "apt-get":
         words = [a for i, a in enumerate(cmd[1:], 1) if not a.startswith("-") and cmd[i - 1] != "-o"]
         verb, pkgs = words[0], words[1:]
+        if verb == "check":
+            # As apt: an installed package whose dependency is not installed makes the status inconsistent.
+            status = Path(opt(cmd, "Dir::State::status")).read_text()
+            have = set(re.findall(r"^Package: (\S+)", status, re.M))
+            broken = {p for p in have if p in ARCHIVE and any(d not in have for d in ARCHIVE[p][1])}
+            if broken:
+                lines = "\n".join(f" {p} : Depends: x but it is not installed" for p in sorted(broken))
+                return R(f"The following packages have unmet dependencies:\n{lines}\n", rc=100)
+            return R()
         if verb == "update":
             return R()
         if verb == "install" and ("--download-only" in cmd or "--print-uris" in cmd):
@@ -1606,5 +1615,39 @@ check(
     res["state"] == "unavailable" and "no network" in res["why"],
     res,
 )
+
+
+# A bug mid-fetch, not apt's refusal, is still recorded as a failed fetch and reaches the doctor.
+def bug(cmd, **kw):
+    if Path(cmd[0]).name == "apt-get" and "update" in cmd:
+        return real_run(cmd, **kw)
+    raise ValueError("bad wanted file")
+
+
+kits.run = bug
+try:
+    kits.fetch("small", budget_mb=10, log=lambda *a: None)
+    bug_failed = False
+except ValueError:
+    bug_failed = True
+rec = kits.fetch_diagnostics().get("small") or {}
+check(
+    "a bug mid-fetch is recorded as a failed fetch, with its type and message",
+    bug_failed and rec.get("state") == "failed" and (rec.get("why") or "").startswith("ValueError: bad wanted file"),
+    rec,
+)
+check(
+    "  and the Updates doctor shows it",
+    any(
+        f["id"] == "kit-fetch:small"
+        and f["status"] == "problem"
+        and "ValueError" in (f["summary"]["args"].get("why") or "")
+        for f in hub_control.kits_findings()
+    ),
+    hub_control.kits_findings(),
+)
+kits.run = real_run
+kits._record_fetch("small", None)
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
