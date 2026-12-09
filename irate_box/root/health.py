@@ -7511,7 +7511,8 @@ def usb_gadget_groups(st):
             "desc": M(
                 "hs.usb-gadget-drive.desc",
                 "A USB drive made from the file drop. Read-only unless writes are on. Files added to a "
-                "writable drive are copied into the file drop when it stops.",
+                "writable drive are copied into the file drop when it stops. Turning it off leaves USB "
+                "networking working; a change makes the host disconnect and reconnect the USB device.",
             ),
             "current": "on" if settings.get("drive") else "off",
             "options": [

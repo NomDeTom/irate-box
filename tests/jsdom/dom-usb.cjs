@@ -29,6 +29,10 @@ w.fetch = async (u, opts = {}) => {
       hw = { ...hw, at: hw.at + 1, usb_gadget: { ...hw.usb_gadget, drive_write: true } };
       results = [{ id, ok: true, message: 'The USB drive is writable.', msg: { id: 'usb-gadget-drive-write.on', en: 'The USB drive is writable.' } }];
     }
+    if (body.choice === 'usb-gadget-drive:off') {
+      hw = { ...hw, at: hw.at + 1, usb_gadget: { ...hw.usb_gadget, drive: false, drive_write: false } };
+      results = [{ id, ok: true, message: 'The USB drive is off.', msg: { id: 'usb-gadget-drive-set.off', en: 'The USB drive is off.' } }];
+    }
     return new Response(JSON.stringify({ id }), { status: 202 });
   }
   if (u === '/admin/hardware') return new Response(JSON.stringify(hw), { status: 200 });
@@ -76,6 +80,23 @@ const text = (id) => (w.document.getElementById(id) || {}).textContent || '';
     '  the answer is shown and the new state lands on the page',
     /USB drive is writable/.test(text('usb-gadget-note')) && d.querySelector('#usb-usb-gadget-drive-write input[value="on"]').checked,
     [text('usb-gadget-note'), d.querySelector('#usb-usb-gadget-drive-write input[value="on"]')?.checked],
+  );
+  const driveOff = d.querySelector('#usb-usb-gadget-drive input[value="off"]');
+  driveOff.checked = true;
+  driveOff.dispatchEvent(new w.Event('change', { bubbles: true }));
+  d.querySelector('#usb-gadget-foot .aw-save').click();
+  await wait(700);
+  check(
+    'turning the USB drive off sends usb-gadget-drive:off',
+    posted.some((p) => p.action === 'set' && p.choice === 'usb-gadget-drive:off'),
+    posted,
+  );
+  check(
+    '  the drive reads off, the writes group goes, and USB networking stays on',
+    d.querySelector('#usb-usb-gadget-drive input[value="off"]').checked
+      && !d.querySelector('#usb-usb-gadget-drive-write')
+      && d.querySelector('#usb-usb-gadget input[value="on"]').checked,
+    text('usb-gadget-groups'),
   );
   w.document.documentElement.dataset.helperBusy = 'true';
   w.document.documentElement.dataset.helperStuck = 'false';

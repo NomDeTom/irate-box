@@ -474,8 +474,38 @@ check(
     found,
 )
 usbgadget.set_drive_write("off")
+g = T / "config/usb_gadget/irate"
+check(
+    "the drive is still exported when only its writes are turned off",
+    (g / "configs/c.1/mass_storage.usb0").is_symlink() and (g / "functions/mass_storage.usb0").is_dir(),
+)
 usbgadget.set_drive("off")
+st_off = usbgadget.status()
 check("  off: the drive choice is saved", usbgadget.load_settings()["drive"] is False)
+check(
+    "  turning the drive off removes the mass-storage function",
+    not (g / "functions/mass_storage.usb0").exists() and not (g / "configs/c.1/mass_storage.usb0").exists(),
+)
+check(
+    "  and keeps USB networking: NCM and ACM still linked, and the UDC bound",
+    (g / "configs/c.1/ncm.usb0").is_symlink()
+    and (g / "configs/c.1/acm.usb0").is_symlink()
+    and (g / "UDC").read_text() == "ff740000.usb",
+)
+check(
+    "  the host is offered a network device, not a drive",
+    (g / "strings/0x409/product").read_text() == "irate-box USB networking"
+    and st_off["up"]
+    and st_off["settings"]["drive"] is False
+    and st_off["gadget"]["functions"] == ["acm.usb0", "ncm.usb0"],
+    st_off,
+)
+drive_group = next((grp for grp in health.usb_gadget_groups(st_off) if grp["key"] == "usb-gadget-drive"), None)
+check(
+    "  the drive setting says turning it off leaves USB networking working",
+    drive_group is not None and "leaves USB networking working" in drive_group["desc"]["en"],
+    drive_group and drive_group["desc"]["en"],
+)
 
 # Removing the ACM function must close the console first: the vendor kernel's gserial_free_port waits
 # on it (seen on the bench Lyra, 2026-11-05). A fake /proc names one getty holding ttyGS0 and one

@@ -6258,7 +6258,7 @@ function usbHardwareGroups(hw) {
     onOff(
       "usb-gadget-drive",
       "USB drive",
-      "A USB drive made from the file drop. Read-only unless writes are on. Files added to a writable drive are copied into the file drop when it stops. A change makes the host disconnect and reconnect the drive.",
+      "A USB drive made from the file drop. Read-only unless writes are on. Files added to a writable drive are copied into the file drop when it stops. Turning it off leaves USB networking working; a change makes the host disconnect and reconnect the USB device.",
       usb.drive ? "on" : "off",
       "usb-gadget-drive",
     ),
