@@ -7,7 +7,6 @@ real stanzas from lyra-bench's dpkg status (tests/fixtures/lyra-bench-kits-base-
 python3 tests/sim_kit_base_status.py"""
 
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
