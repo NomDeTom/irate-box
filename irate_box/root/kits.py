@@ -939,12 +939,7 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         prune()
         write_index()
         with contextlib.suppress(OSError):
-            _record_fetch(
-                kit_id,
-                {"state": "ok", "at": time.time(), "base": base_said, "fetched_only": fetched_only}
-                if base_said.get("dropped") or base_said.get("check_failed")
-                else None,
-            )
+            _record_fetch(kit_id, None)  # a fetch that succeeded is not a finding; the drops are in the log
         dropped = [n[: -len(".previous.json")] for n in drop]
         return sentences(
             M("kits.fetch.unchanged", "{title}: the cache is unchanged.", title=kit["title"])

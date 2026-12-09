@@ -9335,59 +9335,35 @@ def check_living_will():
 
 
 def check_toolkit_fetch():
-    """One summary for a toolkit fetch that failed, or that left base packages out of its plan, from the
-    diagnostics the fetch records (kits.fetch_diagnostics). The Updates doctor has the detail; this is so a
-    fetch failing on the librarian's timer is seen without opening that page."""
+    """One summary for a toolkit fetch that failed, from the diagnostics the fetch records
+    (kits.fetch_diagnostics). The Updates doctor has the detail; this is so a fetch failing on the librarian's
+    timer is seen without opening that page. A fetch that succeeded, even one that dropped base packages to plan
+    the kit, is normal operation and is log-only."""
     from irate_box.root import kits
 
-    failed, dropped = [], []
-    for kit, rec in sorted(kits.fetch_diagnostics().items()):
-        if not isinstance(rec, dict):
-            continue
-        base = rec.get("base") if isinstance(rec.get("base"), dict) else {}
-        if rec.get("state") == "failed":
-            failed.append(kit)
-        elif base.get("dropped") or base.get("check_failed"):
-            dropped.append(kit)
-    if not failed and not dropped:
+    failed = [
+        kit
+        for kit, rec in sorted(kits.fetch_diagnostics().items())
+        if isinstance(rec, dict) and rec.get("state") == "failed"
+    ]
+    if not failed:
         return []
-    title = M("toolkit-fetch.title", "Toolkit fetches")
-    why = M(
-        "toolkit-fetch.why",
-        "A fetch runs on the librarian's timer. Left unseen, the toolkit's cache stops at its last good download.",
-    )
-    fix = M("toolkit-fetch.fix", "Open the Updates doctor and read its toolkit fetch finding.")
-    evidence = [f"{kit}: {'failed' if kit in failed else 'base packages dropped'}" for kit in failed + dropped]
-    if failed:
-        return [
-            finding(
-                "toolkit-fetch",
-                title,
-                "problem",
-                M(
-                    "toolkit-fetch.failed",
-                    "A toolkit fetch failed: {kits}. The Updates doctor has the detail.",
-                    kits=", ".join(failed),
-                ),
-                why,
-                fix,
-                evidence=evidence,
-                go=GO_UPDATES,
-            )
-        ]
     return [
         finding(
             "toolkit-fetch",
-            title,
-            "note",
+            M("toolkit-fetch.title", "Toolkit fetches"),
+            "problem",
             M(
-                "toolkit-fetch.dropped",
-                "A toolkit fetch left base packages out of its plan: {kits}. The Updates doctor has the detail.",
-                kits=", ".join(dropped),
+                "toolkit-fetch.failed",
+                "A toolkit fetch failed: {kits}. The Updates doctor has the detail.",
+                kits=", ".join(failed),
             ),
-            why,
-            fix,
-            evidence=evidence,
+            M(
+                "toolkit-fetch.why",
+                "A fetch runs on the librarian's timer. Left unseen, the toolkit's cache stops at its last good download.",
+            ),
+            M("toolkit-fetch.fix", "Open the Updates doctor and read its toolkit fetch finding."),
+            evidence=[f"{kit}: failed" for kit in failed],
             go=GO_UPDATES,
         )
     ]

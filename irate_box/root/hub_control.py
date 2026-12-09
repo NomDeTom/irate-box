@@ -6012,33 +6012,6 @@ def _toolkit_fetch_findings():
                     go=GO_TOOLKITS,
                 )
             )
-        elif dropped:
-            out.append(
-                finding(
-                    f"kit-fetch:{kit}",
-                    title,
-                    "note",
-                    M(
-                        "update.kit-fetch.dropped",
-                        {
-                            "one": "{n} base package was dropped to plan the {kit} toolkit: {packages}.",
-                            "other": "{n} base packages were dropped to plan the {kit} toolkit: {packages}.",
-                        },
-                        n=len(dropped),
-                        kit=kit,
-                        packages=", ".join(dropped[:8]),
-                    ),
-                    notes=[
-                        M(
-                            "update.kit-fetch.dropped.why",
-                            "The box plans each fetch as if no toolkit were installed. These base packages were left "
-                            "out so that plan is consistent. Each toolkit still caches its own dependencies.",
-                        )
-                    ],
-                    evidence=lines[:5],
-                    go=GO_TOOLKITS,
-                )
-            )
     return out
 
 

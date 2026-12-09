@@ -339,13 +339,10 @@ check(
     and "Could not get lock" in (b.get("summary", {}).get("args", {}).get("error") or ""),
     b,
 )
-c = found.get("kit-fetch:security") or {}
 check(
-    "doctor: a successful fetch that dropped base packages is a note, not a warning",
-    c.get("status") == "note"
-    and c.get("summary", {}).get("id") == "update.kit-fetch.dropped"
-    and c.get("summary", {}).get("args", {}).get("n") == len(diag["dropped"]),
-    c,
+    "doctor: a successful fetch that dropped base packages is not a finding",
+    "kit-fetch:security" not in found,
+    found.get("kit-fetch:security"),
 )
 d = found.get("kit-fetch:symbols") or {}
 check(
