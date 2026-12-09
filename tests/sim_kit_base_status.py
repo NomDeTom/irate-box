@@ -277,8 +277,8 @@ check("and the old filtered status is refused, as the box was", r.returncode != 
 
 # The update doctor's findings for the same failure modes, from the real diagnostics above and a
 # check that named no package.
-from irate_box.root import hub_control as H
 from irate_box.root import health as Health
+from irate_box.root import hub_control as H
 
 (T / "cache").mkdir(exist_ok=True)
 (T / "cache" / "fetch-diagnostics.json").write_text(
