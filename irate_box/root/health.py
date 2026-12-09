@@ -8231,6 +8231,41 @@ ARMBIAN_BY_DESIGN = re.compile(
 
 # Logrotate's configs are text: armbian-ramlog edits them, but a byte text cannot have is a card's damage.
 LOGROTATE_CONFIG = re.compile(r"^/etc/logrotate\.conf$|^/etc/logrotate\.d/[^/]+$")
+LOGROTATE_CONF = Path(os.environ.get("HUB_LOGROTATE_CONF", "/etc/logrotate.conf"))
+LOGROTATE_DIR = Path(os.environ.get("HUB_LOGROTATE_DIR", "/etc/logrotate.d"))
+
+
+def _logrotate_files():
+    """Every logrotate config the box reads: the main file and each regular file in the drop-in folder, whether a
+    package owns it or not (irate-box's own pages entry, and Armbian's hardware monitor, are not packaged)."""
+    out = []
+    if LOGROTATE_CONF.is_file():
+        out.append(str(LOGROTATE_CONF))
+    if LOGROTATE_DIR.is_dir():
+        for path in sorted(LOGROTATE_DIR.iterdir()):
+            if path.is_file() and not path.is_symlink():
+                out.append(str(path))
+    return out
+
+
+def _logrotate_damage():
+    """The logrotate configs that are not valid text. Armbian's hardware optimisation rewrites every one with
+    sed -i at each boot, so a boot whose writes are lost leaves them all as 0xFF. Read each one, packaged or not,
+    so the finding names them all rather than only the files dpkg happens to list."""
+    out = []
+    for path in _logrotate_files():
+        try:
+            if _reads_bad_text(path):
+                out.append({"path": path, "conffile": True, "logrotate": True})
+        except OSError:
+            continue
+    return out
+
+
+def _with_logrotate(damaged):
+    """dpkg --verify's items plus the logrotate configs read directly, each path once."""
+    known = {item.get("path") for item in damaged}
+    return list(damaged) + [item for item in _logrotate_damage() if item["path"] not in known]
 
 
 def _by_design(path):
@@ -8244,6 +8279,14 @@ def _package_findings(damaged, scope):
     broken, changed, conffiles, expected = [], [], [], 0
     for item in damaged:
         path = Path(item["path"])
+        if item.get("logrotate"):
+            # Read directly from the drop-in folder: a config no package owns, or one dpkg does not list.
+            try:
+                if path.exists() and _reads_bad_text(path):
+                    broken.append(item)
+            except OSError:
+                pass
+            continue
         if _by_design(item["path"]):
             try:
                 if path.exists() and (
@@ -8289,8 +8332,9 @@ def _package_findings(damaged, scope):
                 ),
                 M(
                     "packages.damaged.fix",
-                    "Replace the SD card, then reinstall the damaged packages. The Housecall doctor can examine the "
-                    "whole card first.",
+                    "Replace the SD card. For a packaged file, move it aside and reinstall its package with "
+                    "--force-confmiss, because --reinstall alone keeps the changed conffile. Unpackaged files come "
+                    "back when their own generator runs again. The Housecall doctor can examine the whole card first.",
                 ),
                 notes=[n for n in (_housecall_note(),) if n],
                 commands=[f"sudo {CODE}/irate-box housecall --this-card"]
@@ -8509,10 +8553,10 @@ def check_package_files(quick=False):
         ):
             return cached["findings"]
         packages = startup_packages()
-        found = _package_findings(_dpkg_verify(packages), packages)
+        found = _package_findings(_with_logrotate(_dpkg_verify(packages)), packages)
         _write_package_cache(found)
         return found
-    found = _package_findings(_dpkg_verify(), ()) + _tree_findings()
+    found = _package_findings(_with_logrotate(_dpkg_verify()), ()) + _tree_findings()
     _write_package_cache(found)
     return found
 

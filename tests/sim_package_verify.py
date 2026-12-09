@@ -34,8 +34,15 @@ os.environ.update(
     HUB_BOOT_ID="boot-one",
 )
 sys.path.insert(0, str(REPO))
+from irate_box import msg
 from irate_box.finding import message_ids
 from irate_box.root import health
+
+health.LOGROTATE_CONF = T / "etc-logrotate.conf"
+health.LOGROTATE_CONF.write_text("weekly\n")
+health.LOGROTATE_DIR = T / "etc-logrotate.d"
+health.LOGROTATE_DIR.mkdir()
+(health.LOGROTATE_DIR / "base").write_text("# base\nweekly\n")
 
 fails = 0
 
@@ -219,6 +226,22 @@ check(
 )
 health._by_design = real_by_design
 health.LOGROTATE_CONFIG = real_lr
+# Every file in the drop-in folder is read, packaged or not.
+bad_unpackaged = health.LOGROTATE_DIR / "irate-box-pages"
+bad_unpackaged.write_bytes(b"\xff\xff\xff size 1M\n")
+verify["full"] = ""
+found = {f["id"]: f for f in health.check_package_files(quick=False)}
+check(
+    "a logrotate config no package owns is read and reported when it is not text",
+    found["package-files"]["status"] == "problem" and str(bad_unpackaged) in found["package-files"]["evidence"],
+    found.get("package-files"),
+)
+check(
+    "  the fix says --force-confmiss, because --reinstall keeps the changed conffile",
+    "--force-confmiss" in msg.render(found["package-files"]["fix"]),
+    found.get("package-files"),
+)
+bad_unpackaged.unlink()
 armbian.unlink()
 verify["full"] = "??5??????   /etc/armbian-release\n??5?????? c /etc/logrotate.d/nginx\n"
 found = {f["id"]: f for f in health.check_package_files(quick=False)}
