@@ -9334,6 +9334,41 @@ def check_living_will():
     return out
 
 
+def check_toolkit_fetch():
+    """One summary for a toolkit fetch that failed, from the diagnostics the fetch records
+    (kits.fetch_diagnostics). The Updates doctor has the detail; this is so a fetch failing on the librarian's
+    timer is seen without opening that page. A fetch that succeeded, even one that dropped base packages to plan
+    the kit, is normal operation and is log-only."""
+    from irate_box.root import kits
+
+    failed = [
+        kit
+        for kit, rec in sorted(kits.fetch_diagnostics().items())
+        if isinstance(rec, dict) and rec.get("state") == "failed"
+    ]
+    if not failed:
+        return []
+    return [
+        finding(
+            "toolkit-fetch",
+            M("toolkit-fetch.title", "Toolkit fetches"),
+            "problem",
+            M(
+                "toolkit-fetch.failed",
+                "A toolkit fetch failed: {kits}. The Updates doctor has the detail.",
+                kits=", ".join(failed),
+            ),
+            M(
+                "toolkit-fetch.why",
+                "A fetch runs on the librarian's timer. Left unseen, the toolkit's cache stops at its last good download.",
+            ),
+            M("toolkit-fetch.fix", "Open the Updates doctor and read its toolkit fetch finding."),
+            evidence=[f"{kit}: failed" for kit in failed],
+            go=GO_UPDATES,
+        )
+    ]
+
+
 def scan(quick=False):
     """Every check. quick is the usual run: the builds' size kept from the last full run rather than walked (the
     Lyra's slow step: 132.6 of a 143.5 s run), and the books' headers without opening each in Kiwix. Each check's
@@ -9379,6 +9414,7 @@ def scan(quick=False):
         check_idle,
         check_usb_filesystems,
         check_package_files,
+        check_toolkit_fetch,
         check_hardening,
         check_living_will,
         check_boards,

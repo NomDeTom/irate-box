@@ -54,8 +54,11 @@ WHEELHOUSE = ROOT / "wheelhouse"
 MANIFESTS = ROOT / "manifests"
 CHECKS = ROOT / "checks"
 INSTALLED = ROOT / "installed.json"
-# What a fetch left out because the administrator holds it: {kit: {at, packages}}, for the Updates doctor.
+# What a fetch left out or was blocked by because of a hold: {kit: {at, packages, blocking}}, for the Updates doctor.
 HELD_SKIPPED = ROOT / "held-skipped.json"
+# The last notable fetch of each kit for the update doctor: a failure, or a success that had to leave base
+# packages out of its plan. An ordinary unchanged fetch leaves no entry and writes nothing here.
+FETCH_DIAGNOSTICS = ROOT / "fetch-diagnostics.json"
 ID_RE = kitdefs.ID_RE
 PKG_RE = kitdefs.PKG_RE
 PIP_RE = kitdefs.PIP_RE
@@ -404,15 +407,102 @@ def _kit_added(state, but=None):
     return {p for k, v in state.items() if k != but for p in v.get("added", [])}
 
 
-def _base_status(dest, leave_out):
-    """dpkg's status file without the packages kits added: what apt resolves a fetch against."""
-    gone = {f"Package: {p}" for p in leave_out}
+def _stanza_name(stanza):
+    """A status stanza's package name, or "" when its first line is not a Package: line."""
+    head = stanza.strip("\n").split("\n", 1)[0]
+    return head[len("Package: ") :] if head.startswith("Package: ") else ""
+
+
+# apt-get check's list of installed packages it cannot satisfy, one per line as " name : Depends: ...".
+BROKEN_RE = re.compile(r"^ (\S+) : ")
+# apt's own error and warning lines, kept when a check names no package (a lock, a timeout, an odd format).
+APT_LINE_RE = re.compile(r"^[EW]: ")
+
+
+def _status_check(status):
+    """apt-get check's reading of a status file: {rc, names, lines, errors}. names are the installed packages
+    with unmet dependencies; lines are the check lines that name them; errors are its first E:/W: lines, or its
+    first line when it gives none. apt's own reading, not ours: a dependency, an alternative and a version all
+    count as apt counts them."""
+    out = run(
+        ["apt-get", "check", "-o", f"Dir::State::status={status}", "-o", "Debug::NoLocking=1"],
+        check=False,
+        timeout=300,
+    )
+    if out.returncode == 0:
+        return {"rc": 0, "names": set(), "lines": [], "errors": []}
+    names, lines = set(), []
+    for line in out.stdout.splitlines():
+        m = BROKEN_RE.match(line)
+        if m:
+            names.add(m.group(1).split(":", 1)[0])  # apt prints the architecture on some packages
+            lines.append(line.strip())
+    errors = [ln.strip() for ln in (out.stdout + "\n" + out.stderr).splitlines() if APT_LINE_RE.match(ln.strip())]
+    if not errors:
+        errors = [ln.strip() for ln in (out.stderr or out.stdout).splitlines() if ln.strip()][:1]
+    return {"rc": out.returncode, "names": names, "lines": lines, "errors": errors[:3]}
+
+
+def _base_status(dest, leave_out, log=None):
+    """dpkg's status file without the packages kits added - and without any package that is left with an unmet
+    dependency because of that, the box as it would be with no toolkit installed: what apt resolves a fetch
+    against. Leaving the second kind in makes apt refuse the whole fetch ("Unmet dependencies"), as a base
+    package installed after a kit can depend on a package the kit added. Removed a round at a time until apt
+    agrees the status is consistent; writes only dest, in RAM. Returns the diagnostics {rounds, dropped, lines,
+    check_failed} and logs the packages a round dropped and the check lines that named them, or a check that
+    failed without naming one (then the plan will fail on the inconsistent status)."""
+    log = log or (lambda *_: None)
+    gone = set(leave_out)
     keep = [
-        s.strip("\n")
-        for s in DPKG_STATUS.read_text(errors="replace").split("\n\n")
-        if s.strip() and s.strip("\n").split("\n", 1)[0] not in gone
+        s.strip("\n") for s in DPKG_STATUS.read_text(errors="replace").split("\n\n") if s.strip() and _stanza_name(s)
     ]
-    dest.write_text("\n\n".join(keep) + "\n")
+    rounds, dropped, lines, check_failed = 0, [], [], None
+    exhausted = False
+    if gone:
+        for rounds in range(1, 51):
+            dest.write_text("\n\n".join(s for s in keep if _stanza_name(s) not in gone) + "\n")
+            said = _status_check(dest)
+            broken = said["names"] - gone
+            if said["rc"] == 0:
+                break
+            if not broken:
+                check_failed = {"rc": said["rc"], "errors": said["errors"]}
+                log(
+                    f"base status: apt-get check failed ({said['rc']}) without naming a package: "
+                    f"{'; '.join(said['errors']) or 'no detail'}. The fetch will fail on an inconsistent base status."
+                )
+                break
+            gone |= broken
+            dropped += sorted(broken)
+            lines += said["lines"]
+            log(
+                f"base status: round {rounds}: apt-get check named {len(broken)} package(s) with unmet dependencies, "
+                f"left out of the base: {', '.join(sorted(broken))}"
+            )
+            for line in said["lines"]:
+                log(f"base status: {line}")
+        else:
+            exhausted = True
+    dest.write_text("\n\n".join(s for s in keep if _stanza_name(s) not in gone) + "\n")
+    if exhausted:
+        last = _status_check(dest)
+        still = sorted(last["names"])
+        if last["rc"] != 0:
+            check_failed = {
+                "rc": last["rc"],
+                "errors": [f"still not consistent after 50 rounds: {', '.join(still[:10]) or 'apt named no package'}"],
+            }
+            log(
+                f"base status: still not consistent after 50 rounds "
+                f"({', '.join(still[:10]) or '; '.join(last['errors']) or 'no detail'}); "
+                "the fetch will fail on an inconsistent base status."
+            )
+    if dropped:
+        log(
+            f"base status: {len(dropped)} base package(s) left out over {rounds} round(s), so apt plans the toolkit "
+            "as if no toolkit were installed."
+        )
+    return {"rounds": rounds, "dropped": sorted(set(dropped)), "lines": lines[:20], "check_failed": check_failed}
 
 
 def _deb_fields(path):
@@ -564,6 +654,61 @@ def check_result(kit_id):
 def _store_check(kit_id, result):
     _write(CHECKS / f"{kit_id}.json", result)
     return result
+
+
+def fetch_diagnostics():
+    """The last notable fetch of each kit, for the update doctor: {kit: {state, at, why, base, fetched_only}}.
+    A kit with no entry had an ordinary fetch, or has not been fetched."""
+    data = _read(FETCH_DIAGNOSTICS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _record_fetch(kit_id, record):
+    """Set the kit's diagnostics (None clears them). Writes only when the finding changes: a new time alone keeps
+    the record it had, so a fetch that says the same thing writes nothing to the card."""
+    data = fetch_diagnostics()
+    old = data.get(kit_id)
+    if record is None:
+        if kit_id in data:
+            data.pop(kit_id)
+            _write(FETCH_DIAGNOSTICS, data)
+        return
+    if isinstance(old, dict) and {k: v for k, v in old.items() if k != "at"} == {
+        k: v for k, v in record.items() if k != "at"
+    }:
+        return  # the same finding: keep its time, write nothing
+    data[kit_id] = record
+    _write(FETCH_DIAGNOSTICS, data)
+
+
+def _first_apt_error(text):
+    """apt's first E: line in a refusal, or the refusal's first line when it gives none."""
+    m = re.search(r"E: [^\n;]+", text or "")
+    if m:
+        return m.group(0).strip()[:300]
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return (lines[0] if lines else "apt gave no reason")[:300]
+
+
+def _failure_why(exc):
+    """A failure's reason for the doctor: apt's first E: line when it gave one, else the exception's type and
+    message, so a bug in the fetch is recorded too, not only apt's refusals."""
+    text = _said(exc)
+    m = re.search(r"E: [^\n;]+", text or "")
+    if m:
+        return m.group(0).strip()[:300]
+    if isinstance(exc, Refused):
+        return (text or "the fetch was refused")[:300]
+    return f"{type(exc).__name__}: {exc}"[:300]
+
+
+def _said(exc):
+    """A refusal's English sentence."""
+    message = getattr(exc, "message", None)
+    try:
+        return render(message) if isinstance(message, dict) else str(message or exc)
+    except (KeyError, TypeError, ValueError):
+        return str(message or exc)
 
 
 def check(kit_id, lists_max_hours=24):
@@ -719,11 +864,12 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
     stage = ROOT / f"stage-{kit_id}"
     shutil.rmtree(stage, ignore_errors=True)
     (stage / "partial").mkdir(parents=True)
+    base_said, fetched_only = {}, []
     try:
         leave_out = _kit_added(installed_state())
         # dpkg's status, filtered (a few MB), in RAM: written afresh by every refresh, read once.
         status = ram / "status"
-        _base_status(status, leave_out)
+        base_said = _base_status(status, leave_out, log=lambda said: log(f"{kit_id}: {said}"))
         base = {ln[len("Package: ") :] for ln in status.read_text().splitlines() if ln.startswith("Package: ")}
         packages, left_out, covered = _packages(kit, fetching=True)
         all_held = held_packages()
@@ -785,7 +931,15 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
             try:
                 plan_names.add(_deb_file(f)["name"])
             except (ValueError, KeyError):
-                continue
+                continue  # a file apt named that is not a package name: it cannot match a dropped base package
+        fetched_only = sorted(plan_names & set(base_said.get("dropped", [])))
+        if fetched_only:
+            log(
+                f"{kit_id}: {len(fetched_only)} package(s) in this plan are only here because a base package was "
+                f"dropped as broken: {', '.join(fetched_only)}. Each toolkit caches its own dependencies even when "
+                "another toolkit has them too, so the extra is shared in the pool and balances out unless a toolkit "
+                "is excluded."
+            )
         blocking = sorted(plan_names & all_held)
         _record_held_skipped(kit_id, held, blocking)
         if blocking:
@@ -909,6 +1063,8 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         )
         prune()
         write_index()
+        with contextlib.suppress(OSError):
+            _record_fetch(kit_id, None)  # a fetch that succeeded is not a finding; the drops are in the log
         dropped = [n[: -len(".previous.json")] for n in drop]
         return sentences(
             M("kits.fetch.unchanged", "{title}: the cache is unchanged.", title=kit["title"])
@@ -940,6 +1096,19 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
                 why=kitdefs.why_left_out(kit, left_out, no_candidate),
             ),
         )
+    except Exception as exc:  # every failure is recorded, then re-raised unchanged
+        with contextlib.suppress(OSError):
+            _record_fetch(
+                kit_id,
+                {
+                    "state": "failed",
+                    "at": time.time(),
+                    "why": _failure_why(exc),
+                    "base": base_said,
+                    "fetched_only": fetched_only,
+                },
+            )
+        raise
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
