@@ -15,8 +15,11 @@ from irate_box.root import restore
 def main():
     if os.geteuid() != 0:
         sys.exit("run as root")
-    for line in restore.logrotate_repair():
+    lines = restore.logrotate_repair()
+    for line in lines:
         print(line)
+    if not restore.logrotate_ok(lines):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

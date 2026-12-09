@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from irate_box.root import restore
+from irate_box.root import health, restore
 
 T = Path(tempfile.mkdtemp(prefix="logrotate-repair-"))
 fails = 0
@@ -124,7 +124,31 @@ check(
     lines,
 )
 
-# /etc/logrotate.conf is never moved aside, even when it has no package and no generator.
+# The main logrotate.conf with a package but no md5 match: it is re-installed, never left broken or missing.
+main = T / "conf-main-packaged"
+main.write_bytes(FF)
+directory = T / "d-main-packaged"
+directory.mkdir()
+rewritten = []
+restore._package_of = lambda path: "logrotate" if path == main else None
+restore._conffile_md5 = lambda path, package: MD5
+restore._file_for_conffile = lambda path, package, version, md5: b"not the packaged file\n"
+
+
+def fake_package(path, package=None):
+    rewritten.append((str(path), package))
+    Path(path).write_bytes(GOOD)
+
+
+restore.from_package = fake_package
+lines = restore.logrotate_repair(conf=main, directory=directory)
+check(
+    "a packaged main logrotate.conf with no md5 match is re-installed, not left broken",
+    rewritten == [(str(main), "logrotate")] and main.read_bytes() == GOOD,
+    (rewritten, lines),
+)
+
+# An unpackaged main logrotate.conf (no package, no generator) is left in place, never moved aside.
 T.joinpath("conf-main").write_bytes(FF)
 main = T / "conf-main"
 directory = T / "d-main"
@@ -132,10 +156,26 @@ directory.mkdir()
 restore._package_of = lambda path: None
 lines = restore.logrotate_repair(conf=main, directory=directory)
 check(
-    "the main logrotate.conf is left in place, never moved aside",
+    "an unpackaged main logrotate.conf is left in place, never moved aside",
     main.exists() and not main.with_name("conf-main.damaged").exists() and any("left in place" in l for l in lines),
     lines,
 )
+
+# logrotate_ok says whether the repair worked, for the command's exit and the doctor action.
+check(
+    "logrotate_ok: a repaired config and a clean debug run is ok; a not-repaired file or errors is not",
+    restore.logrotate_ok(["/etc/logrotate.conf: restored", "logrotate -d: no errors."])
+    and not restore.logrotate_ok(["/etc/x: not repaired: no package", "logrotate -d: no errors."])
+    and not restore.logrotate_ok(["/etc/x: restored", "logrotate -d: error: bad line"]),
+)
+
+# The doctor and the repair share the one past-cache reader.
+real_reads = restore.reads_bad_text
+seen = []
+restore.reads_bad_text = lambda path, limit=8 << 20: seen.append(str(path)) or True
+health._reads_bad_text("anything")
+restore.reads_bad_text = real_reads
+check("the Box doctor and the repair share the past-cache reader", seen == ["anything"], seen)
 
 # The command is wired: the CLI module and the wrapper's special case.
 check(

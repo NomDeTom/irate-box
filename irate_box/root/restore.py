@@ -276,12 +276,27 @@ GENERATED_LOGROTATE = {
 }
 
 
-def _not_text(path):
-    """A byte text cannot have (NUL or 0xFF), or not UTF-8: a card that lost a write, in a text file."""
+def reads_bad_text(path, limit=8 << 20):
+    """A byte text cannot have (NUL or 0xFF), or not UTF-8: a card that lost a write, in a text file. Read past
+    the page cache, as health._reads_all_ff does: a file the card now holds as 0xFF must not be read from the copy
+    the box still has in memory, or the doctor flags damage the repair then skips. The one reader, shared by the
+    Box doctor and the repair."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        data = Path(path).read_bytes()
-    except OSError:
-        return False
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except (AttributeError, OSError):
+            pass
+        chunks, left = [], limit
+        while left > 0:
+            chunk = os.read(fd, min(1 << 20, left))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
     if not data:
         return False
     if b"\x00" in data or b"\xff" in data:
@@ -291,6 +306,10 @@ def _not_text(path):
     except UnicodeDecodeError:
         return True
     return False
+
+
+def _not_text(path):
+    return reads_bad_text(path)
 
 
 def _package_of(path):
@@ -376,11 +395,9 @@ def logrotate_repair(conf=None, directory=None):
                 if data is not None and md5 and hashlib.md5(data, usedforsecurity=False).hexdigest() == md5:
                     from_bytes(path, data, expect=_sha(data))
                     out.append(f"{path}: restored from {package}'s installed version")
-                elif path == conf:
-                    out.append(
-                        f"{path}: its file did not match dpkg's md5 and it is the main file, so it was left in place"
-                    )
                 else:
+                    # from_package moves it aside only for the reinstall and puts it back if apt fails, so even
+                    # the main file is never left missing.
                     from_package(path, package)
                     out.append(f"{path}: reinstalled from {package}")
             elif path.name in GENERATED_LOGROTATE:
@@ -403,3 +420,8 @@ def logrotate_repair(conf=None, directory=None):
     ]
     out.append("logrotate -d: no errors." if not errors else "logrotate -d: " + "; ".join(errors[:3]))
     return out
+
+
+def logrotate_ok(lines):
+    """Whether a repair's lines say it worked: no file "not repaired", and logrotate -d's last word is no errors."""
+    return bool(lines) and lines[-1].endswith("no errors.") and not any("not repaired" in line for line in lines)

@@ -8145,32 +8145,10 @@ def _git_blob(path):
 
 def _reads_bad_text(path, limit=8 << 20):
     """Whether the file holds a byte text cannot (NUL or 0xFF) or is not UTF-8: a card that lost a write, in a file
-    that is text by design. Read past the cache, as _reads_all_ff does."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        try:
-            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-        except (AttributeError, OSError):
-            pass
-        chunks, left = [], limit
-        while left > 0:
-            chunk = os.read(fd, min(1 << 20, left))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            left -= len(chunk)
-    finally:
-        os.close(fd)
-    data = b"".join(chunks)
-    if not data:
-        return False
-    if b"\x00" in data or b"\xff" in data:
-        return True
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    return False
+    that is text by design. The one past-cache reader, shared with the repair (restore.reads_bad_text)."""
+    from irate_box.root import restore
+
+    return restore.reads_bad_text(path, limit)
 
 
 def _git_tree():
@@ -9759,7 +9737,18 @@ def fix(choice):
     if choice == "logrotate-repair":
         from irate_box.root import restore
 
-        return restore.logrotate_repair()
+        lines = restore.logrotate_repair()
+        if not restore.logrotate_ok(lines):
+            raise Refused(
+                M(
+                    "repair.logrotate.failed",
+                    "Logrotate's configs are not all repaired: {lines}",
+                    lines=" ".join(
+                        line for line in lines if "not repaired" in line or line.startswith("logrotate -d:")
+                    )[:300],
+                )
+            )
+        return lines
     from irate_box.root import hardware
 
     if hardware.handles(choice):
