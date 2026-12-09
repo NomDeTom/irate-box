@@ -364,6 +364,7 @@ def _base_status(dest, leave_out, log=None):
         s.strip("\n") for s in DPKG_STATUS.read_text(errors="replace").split("\n\n") if s.strip() and _stanza_name(s)
     ]
     rounds, dropped, lines, check_failed = 0, [], [], None
+    exhausted = False
     if gone:
         for rounds in range(1, 51):
             dest.write_text("\n\n".join(s for s in keep if _stanza_name(s) not in gone) + "\n")
@@ -387,7 +388,22 @@ def _base_status(dest, leave_out, log=None):
             )
             for line in said["lines"]:
                 log(f"base status: {line}")
+        else:
+            exhausted = True
     dest.write_text("\n\n".join(s for s in keep if _stanza_name(s) not in gone) + "\n")
+    if exhausted:
+        last = _status_check(dest)
+        still = sorted(last["names"])
+        if last["rc"] != 0:
+            check_failed = {
+                "rc": last["rc"],
+                "errors": [f"still not consistent after 50 rounds: {', '.join(still[:10]) or 'apt named no package'}"],
+            }
+            log(
+                f"base status: still not consistent after 50 rounds "
+                f"({', '.join(still[:10]) or '; '.join(last['errors']) or 'no detail'}); "
+                "the fetch will fail on an inconsistent base status."
+            )
     if dropped:
         log(
             f"base status: {len(dropped)} base package(s) left out over {rounds} round(s), so apt plans the toolkit "
@@ -555,16 +571,21 @@ def fetch_diagnostics():
 
 
 def _record_fetch(kit_id, record):
-    """Set the kit's diagnostics (None clears them). Writes only when it changes: an unchanged fetch, or a
-    success with nothing to say, writes nothing to the card."""
+    """Set the kit's diagnostics (None clears them). Writes only when the finding changes: a new time alone keeps
+    the record it had, so a fetch that says the same thing writes nothing to the card."""
     data = fetch_diagnostics()
-    before = dict(data)
+    old = data.get(kit_id)
     if record is None:
-        data.pop(kit_id, None)
-    else:
-        data[kit_id] = record
-    if data != before:
-        _write(FETCH_DIAGNOSTICS, data)
+        if kit_id in data:
+            data.pop(kit_id)
+            _write(FETCH_DIAGNOSTICS, data)
+        return
+    if isinstance(old, dict) and {k: v for k, v in old.items() if k != "at"} == {
+        k: v for k, v in record.items() if k != "at"
+    }:
+        return  # the same finding: keep its time, write nothing
+    data[kit_id] = record
+    _write(FETCH_DIAGNOSTICS, data)
 
 
 def _first_apt_error(text):
@@ -775,10 +796,12 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
             wanted = _wanted(
                 run(["apt-get", *debug, "install", "--print-uris", "-q", *options, *packages], timeout=600).stdout
             )
-        try:
-            plan_names = {_deb_file(f)["name"] for f in wanted}
-        except (ValueError, KeyError):
-            plan_names = set()
+        plan_names = set()
+        for f in wanted:
+            try:
+                plan_names.add(_deb_file(f)["name"])
+            except (ValueError, KeyError):
+                continue  # a file apt named that is not a package name: it cannot match a dropped base package
         fetched_only = sorted(plan_names & set(base_said.get("dropped", [])))
         if fetched_only:
             log(

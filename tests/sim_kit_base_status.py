@@ -264,6 +264,29 @@ check(
     any("without naming a package" in ln and "fetch will fail" in ln for ln in nameless_log),
     nameless_log,
 )
+# The bounded loop must not end silently: at the cap it logs and records that apt still names packages.
+cap_calls = {"n": 0}
+
+
+def endless(status):
+    cap_calls["n"] += 1
+    name = f"pkg{cap_calls['n']}"
+    return {"rc": 100, "names": {name}, "lines": [f" {name} : Depends: x but it is not installed"], "errors": []}
+
+
+real_check = kits._status_check
+kits._status_check = endless
+cap_log = []
+cap = kits._base_status(T / "status.cap", LEAVE_OUT, log=cap_log.append)
+kits._status_check = real_check
+check(
+    "base status: the 50-round cap is logged and recorded, not swallowed",
+    (cap.get("check_failed") or {}).get("rc") == 100
+    and "50 rounds" in ((cap.get("check_failed") or {}).get("errors") or [""])[0]
+    and any("50 rounds" in line for line in cap_log),
+    cap,
+)
+
 kits.run = fake
 
 # The fetch asks apt to resolve against this status; on the old status apt refused the whole request.
@@ -341,11 +364,24 @@ check(
     len(box) == 1
     and one.get("status") == "problem"
     and {"recovery", "symbols"} <= set((one.get("summary", {}).get("args", {}).get("kits") or "").split(", "))
+    and "security" not in (one.get("summary", {}).get("args", {}).get("kits") or "")
     and bool(one.get("go")),
     box,
 )
 (T / "cache" / "fetch-diagnostics.json").write_text("{}")
 check("box doctor: nothing when no fetch is notable", Health.check_toolkit_fetch() == [])
+
+# The same finding with a new time must not rewrite the card.
+kits._record_fetch("probe", {"state": "ok", "at": 10, "base": diag, "fetched_only": []})
+before = kits.fetch_diagnostics().get("probe")
+mtime = kits.FETCH_DIAGNOSTICS.stat().st_mtime_ns
+kits._record_fetch("probe", {"state": "ok", "at": 20, "base": diag, "fetched_only": []})
+check(
+    "fetch diagnostics: the same finding with a new time writes nothing and keeps its time",
+    kits.fetch_diagnostics().get("probe") == before and kits.FETCH_DIAGNOSTICS.stat().st_mtime_ns == mtime,
+    kits.fetch_diagnostics().get("probe"),
+)
+kits._record_fetch("probe", None)
 
 print(f"\n{fails} failure(s)")
 sys.exit(1 if fails else 0)

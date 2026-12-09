@@ -9367,7 +9367,7 @@ def check_toolkit_fetch():
                 M(
                     "toolkit-fetch.failed",
                     "A toolkit fetch failed: {kits}. The Updates doctor has the detail.",
-                    kits=", ".join(failed + dropped),
+                    kits=", ".join(failed),
                 ),
                 why,
                 fix,
