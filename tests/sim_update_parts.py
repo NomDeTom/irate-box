@@ -6,6 +6,7 @@ a new kernel without its DKMS driver, a service that failed after the update, a 
 toolkit's offline copy behind what apt would install. dpkg, apt, dkms, systemctl and the paths are
 stood in. python3 tests/sim_update_parts.py"""
 
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +27,8 @@ os.environ.update(
     HUB_DPKG_LOG=str(log),
     HUB_KERNEL_MODULES=str(modules),
     HUB_UNATTENDED_LOG=str(unattended),
+    HUB_KITS_ROOT=str(T / "cache"),
+    HUB_BOARD_HOLDS=str(T / "board-holds.json"),
 )
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -279,6 +282,39 @@ check(
     and found["parts-kit:gps-time"]["summary"]["args"]["kit"] == "gps-time"
     and "4.6.1" in " ".join(found["parts-kit:gps-time"]["evidence"]),
     found,
+)
+
+# A package a toolkit fetch left out because the administrator holds it: said on Updates.
+(T / "cache").mkdir(exist_ok=True)
+(T / "board-holds.json").write_text(json.dumps({"packages": ["linux-headers-6.18.50+rpt-rpi-v8"]}))
+(T / "cache" / "held-skipped.json").write_text(
+    json.dumps(
+        {
+            "drivers": {
+                "at": 1,
+                "packages": ["linux-headers-6.18.50+rpt-rpi-v8"],
+                "blocking": ["linux-headers-6.18.50+rpt-rpi-v8"],
+            }
+        }
+    )
+)
+found = ids(partswatch._held_skipped())
+check(
+    "a held package that blocks a fetch: a problem on Updates, naming the kit and the hold",
+    found["parts-held-block:drivers"]["status"] == "problem"
+    and found["parts-held-block:drivers"]["summary"]["args"]["kit"] == "drivers"
+    and "linux-headers-6.18.50+rpt-rpi-v8" in found["parts-held-block:drivers"]["summary"]["args"]["packages"],
+    found.get("parts-held-block:drivers"),
+)
+check(
+    "a held package left out of a fetch is not a finding; only a blocking hold is",
+    "parts-held-skipped:drivers" not in found,
+    found,
+)
+check(
+    "  a board hold is worded as waiting for the board update",
+    found["parts-held-block:drivers"]["summary"]["id"] == "update.parts-held-block.board",
+    found.get("parts-held-block:drivers"),
 )
 
 print("ok" if not fails else f"{fails} failure(s)")
