@@ -157,7 +157,9 @@ restore._package_of = lambda path: None
 lines = restore.logrotate_repair(conf=main, directory=directory)
 check(
     "an unpackaged main logrotate.conf is left in place, never moved aside",
-    main.exists() and not main.with_name("conf-main.damaged").exists() and any("left in place" in l for l in lines),
+    main.exists()
+    and not main.with_name("conf-main.damaged").exists()
+    and any("left in place" in line for line in lines),
     lines,
 )
 
