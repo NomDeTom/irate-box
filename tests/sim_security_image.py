@@ -103,7 +103,7 @@ os.environ.update(
 sys.path.insert(0, str(REPO))
 from irate_box import msg
 from irate_box.finding import message_ids as said
-from irate_box.msg import args_of
+from irate_box.msg import args_of, render
 from irate_box.msg import ids as msg_ids
 from irate_box.root import security
 
@@ -630,6 +630,68 @@ security.APT_ARCHIVES = apt_arch
 check("  fetched counted from apt's archives", security.fetched_debs(sim) == 0)
 (apt_arch / "libssl3_3.0.2+deb13u1_arm64.deb").write_bytes(b"")
 check("  … one downloaded", security.fetched_debs(sim) == 1)
+# A held waiting update: left out of the download and said. Here the hold is the administrator's.
+real_run_held = security.run
+
+
+def held_run(*c, **k):
+    if c[:1] == ("apt-mark",):
+        return __import__("types").SimpleNamespace(stdout="libssl3\n", stderr="", returncode=0)
+    return real_run_held(*c, **k)
+
+
+security.run = held_run
+security.fix("autoupdate-set:0-1", None)
+calls.clear()
+got = security.fix("security-check", log)
+check(
+    "Fetch: a held waiting update is left out and said",
+    msg_ids(got)[1:]
+    == [
+        "security-fix.lists.done",
+        "text.sentences",
+        "security-fix.updates.all-held",
+        "security-fix.updates.admin-held",
+    ]
+    and args_of(got, "security-fix.updates.admin-held") == {"packages": "libssl3"}
+    and not any("libssl3" in c for c in calls if isinstance(c, tuple) and "install" in c),
+    got,
+)
+real_holds = security.osupdates.holds
+security.osupdates.holds = lambda: {"libssl3"}
+calls.clear()
+got = security.fix("security-check", log)
+check(
+    "  a board-held waiting update is said to be waiting in the board update",
+    "security-fix.updates.board-held" in msg_ids(got) and "waiting in the board update" in render(got),
+    got,
+)
+security.osupdates.holds = real_holds
+
+
+# A security update that is not held but needs a held package changed: refused, naming the hold.
+def dep_run(*c, **k):
+    if c[:1] == ("apt-mark",):
+        return __import__("types").SimpleNamespace(stdout="libdep\n", stderr="", returncode=0)
+    if c[:1] == ("apt-get",) and "-s" in c and "install" in c:
+        return __import__("types").SimpleNamespace(
+            stdout="1. libdep:arm64=2 is selected as an upgrade\n", stderr="", returncode=0
+        )
+    return held_run(*c, **k)
+
+
+security.run = dep_run
+try:
+    security.fix("security-check", log)
+    dep_refused = None
+except security.Refused as exc:
+    dep_refused = exc
+check(
+    "a security update that needs a held dependency is refused, naming it",
+    dep_refused is not None and "libdep" in render(dep_refused.message),
+    dep_refused,
+)
+security.run = real_run_held
 security.run, security.subprocess.run = real_run, real_sub
 security.fix("autoupdate-undo", None)
 hc = (REPO / "irate_box/root/hub_control.py").read_text()

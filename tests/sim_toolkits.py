@@ -58,6 +58,7 @@ os.environ.update(
     HUB_KITS_DEFS=str(T / "defs"),
     HUB_DPKG_STATUS=str(T / "dpkg-status"),
     HUB_POLICY_RC=str(T / "policy-rc.d"),
+    HUB_BOARD_HOLDS=str(T / "board-holds.json"),
 )
 sys.path.insert(0, str(REPO))
 from irate_box.msg import args_of, ids
@@ -98,6 +99,7 @@ ARCHIVE = {
     "m4": ("1.4.19-4", []),
 }
 POLICY_FAIL = set()  # a package apt-cache cannot answer for at all
+HELD = set()  # packages apt-mark holds (the fetch leaves them out)
 installed = {"libc6", "strace"}
 versions = {}  # installed versions that differ from the archive's
 BOARD = {"arch": "armhf"}
@@ -172,6 +174,8 @@ def fake(cmd, timeout=0, check=True, env=None):
         if pkg in POLICY_FAIL:
             return R("", 100)
         return R(f"{pkg}:\n  Candidate: {ARCHIVE[pkg][0]}\n" if pkg in ARCHIVE else "")
+    if name == "apt-mark" and cmd[1:2] == ["showhold"]:
+        return R("".join(f"{p}\n" for p in sorted(HELD)))
     if name == "dpkg" and cmd[1:] == ["--print-architecture"]:
         return R(BOARD["arch"] + "\n")
     if name == "dpkg-deb" and cmd[1] == "-x":
@@ -192,6 +196,15 @@ def fake(cmd, timeout=0, check=True, env=None):
     if name == "apt-get":
         words = [a for i, a in enumerate(cmd[1:], 1) if not a.startswith("-") and cmd[i - 1] != "-o"]
         verb, pkgs = words[0], words[1:]
+        if verb == "check":
+            # As apt: an installed package whose dependency is not installed makes the status inconsistent.
+            status = Path(opt(cmd, "Dir::State::status")).read_text()
+            have = set(re.findall(r"^Package: (\S+)", status, re.M))
+            broken = {p for p in have if p in ARCHIVE and any(d not in have for d in ARCHIVE[p][1])}
+            if broken:
+                lines = "\n".join(f" {p} : Depends: x but it is not installed" for p in sorted(broken))
+                return R(f"The following packages have unmet dependencies:\n{lines}\n", rc=100)
+            return R()
         if verb == "update":
             return R()
         if verb == "install" and ("--download-only" in cmd or "--print-uris" in cmd):
@@ -1606,5 +1619,133 @@ check(
     res["state"] == "unavailable" and "no network" in res["why"],
     res,
 )
+# A package the administrator holds is left out of the fetch, logged, and recorded for the Updates doctor.
+kits.run = fake
+HELD.add("gdb")
+downloaded.clear()
+kits.fetch("small", budget_mb=10, log=lambda *a: None)
+man = kits.manifest("small")
+check(
+    "a held package is left out of the fetch, not downloaded",
+    "gdb" not in {p["name"] for p in man["packages"]} and "gdb" not in downloaded,
+    man["packages"],
+)
+check(
+    "  the fetch records it for the Updates doctor",
+    (kits.held_skipped().get("small") or {}).get("packages") == ["gdb"],
+    kits.held_skipped(),
+)
+HELD.clear()
+kits.fetch("small", budget_mb=10, log=lambda *a: None)
+check("  a later fetch with no hold clears the record", "small" not in kits.held_skipped(), kits.held_skipped())
+
+# The same finding with a new time must not rewrite the card.
+kits._record_held_skipped("small", ["gdb"])
+before = kits.held_skipped().get("small")
+mtime = kits.HELD_SKIPPED.stat().st_mtime_ns
+kits._record_held_skipped("small", ["gdb"])
+check(
+    "held-skipped: the same finding with a new time writes nothing and keeps its time",
+    kits.held_skipped().get("small") == before and kits.HELD_SKIPPED.stat().st_mtime_ns == mtime,
+    kits.held_skipped().get("small"),
+)
+kits._record_held_skipped("small", [])
+
+# A held package pulled in as a dependency still stops apt under -y: the fetch names the hold and records it.
+HELD.add("libpython3.13")  # gdb needs it, and it is not in the kit's top-level list
+kits.run = fake
+blocked_log = []
+try:
+    kits.fetch("small", budget_mb=10, log=blocked_log.append)
+    blocked = None
+except kits.Refused as exc:
+    blocked = exc
+check(
+    "a held dependency blocks the fetch, and the refusal names it",
+    blocked is not None
+    and "libpython3.13" in ((getattr(blocked, "message", {}) or {}).get("args", {}).get("packages") or "")
+    and any("libpython3.13" in line for line in blocked_log),
+    blocked,
+)
+check(
+    "  the blocking hold is recorded for the Updates doctor",
+    (kits.held_skipped().get("small") or {}).get("blocking") == ["libpython3.13"],
+    kits.held_skipped(),
+)
+HELD.clear()
+kits.fetch("small", budget_mb=10, log=lambda *a: None)
+check("  and a later fetch with no hold clears it", "small" not in kits.held_skipped(), kits.held_skipped())
+
+
+# apt may refuse before printing any URI (a held dependency the solver cannot satisfy): name the hold from the
+# refusal, not a bare dependency error.
+def refuses(cmd, **kw):
+    if Path(cmd[0]).name == "apt-get" and "install" in cmd and "--print-uris" in cmd:
+        raise kits.Refused(
+            kits.M(
+                "kits.command.failed-said",
+                "{tool} failed: {detail}",
+                tool="apt-get install",
+                detail="E: Unable to satisfy dependencies.; app:armhf Depends libpython3.13 (>= 2.0)",
+            )
+        )
+    return fake(cmd, **kw)
+
+
+HELD.add("libpython3.13")
+kits.run = refuses
+try:
+    kits.fetch("small", budget_mb=10, log=lambda *a: None)
+    ref_refused = None
+except kits.Refused as exc:
+    ref_refused = exc
+check(
+    "apt refusing before any URI still names the hold",
+    ref_refused is not None
+    and "libpython3.13" in ((getattr(ref_refused, "message", {}) or {}).get("args", {}).get("packages") or ""),
+    ref_refused,
+)
+check(
+    "  and records it as blocking",
+    (kits.held_skipped().get("small") or {}).get("blocking") == ["libpython3.13"],
+    kits.held_skipped(),
+)
+HELD.clear()
+kits.run = fake
+kits._record_held_skipped("small", [])
+
+
+# A bug mid-fetch, not apt's refusal, is still recorded as a failed fetch and reaches the doctor.
+def bug(cmd, **kw):
+    if Path(cmd[0]).name == "apt-get" and "update" in cmd:
+        return real_run(cmd, **kw)
+    raise ValueError("bad wanted file")
+
+
+kits.run = bug
+try:
+    kits.fetch("small", budget_mb=10, log=lambda *a: None)
+    bug_failed = False
+except ValueError:
+    bug_failed = True
+rec = kits.fetch_diagnostics().get("small") or {}
+check(
+    "a bug mid-fetch is recorded as a failed fetch, with its type and message",
+    bug_failed and rec.get("state") == "failed" and (rec.get("why") or "").startswith("ValueError: bad wanted file"),
+    rec,
+)
+check(
+    "  and the Updates doctor shows it",
+    any(
+        f["id"] == "kit-fetch:small"
+        and f["status"] == "problem"
+        and "ValueError" in (f["summary"]["args"].get("why") or "")
+        for f in hub_control.kits_findings()
+    ),
+    hub_control.kits_findings(),
+)
+kits.run = real_run
+kits._record_fetch("small", None)
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

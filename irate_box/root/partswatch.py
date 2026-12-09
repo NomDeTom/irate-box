@@ -646,6 +646,70 @@ def _kits_behind():
     return out
 
 
+def _held_skipped():
+    """A toolkit fetch a hold blocks (kits.held_skipped's blocking), worded by the kind of hold: a board package
+    irate-box holds until a board update, or one the administrator holds. A fetch that only left holds out and
+    succeeded is normal operation and is log-only."""
+    out = []
+    try:
+        from irate_box.root import kits, osupdates
+
+        board = set(osupdates.holds())
+        for kit, rec in sorted(kits.held_skipped().items()):
+            blocking = [p for p in (rec or {}).get("blocking") or [] if isinstance(p, str)]
+            if not blocking:
+                continue
+            held_board = sorted(set(blocking) & board)
+            held_admin = sorted(set(blocking) - board)
+            if held_board and held_admin:
+                said = M(
+                    "update.parts-held-block.both",
+                    "The {kit} toolkit's fetch cannot go on: irate-box holds {board} until a board update, and the "
+                    "administrator holds {administrator}.",
+                    kit=kit,
+                    board=", ".join(held_board[:8]),
+                    administrator=", ".join(held_admin[:8]),
+                )
+            elif held_board:
+                said = M(
+                    "update.parts-held-block.board",
+                    "The {kit} toolkit's fetch cannot go on: irate-box holds {packages} until a board update. "
+                    "Update the board first (Updates > Board).",
+                    kit=kit,
+                    packages=", ".join(held_board[:8]),
+                )
+            else:
+                said = M(
+                    "update.parts-held-block.admin",
+                    "The {kit} toolkit's fetch cannot go on: the administrator holds {packages}, which the toolkit "
+                    "needs.",
+                    kit=kit,
+                    packages=", ".join(held_admin[:8]),
+                )
+            out.append(
+                finding(
+                    f"parts-held-block:{kit}",
+                    M("update.parts-held-block.title", "A held package blocks a toolkit"),
+                    "problem",
+                    said,
+                    M(
+                        "update.parts-held-block.why",
+                        "The toolkit is not cached while the hold stands, and the fetch runs again on its schedule.",
+                    ),
+                    M(
+                        "update.parts-held-block.fix",
+                        "Update the board for a board hold, or release an administrator's hold on Updates, then "
+                        "refresh the toolkit.",
+                    ),
+                    evidence=blocking[:8],
+                    go=GO["toolkits"],
+                )
+            )
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        pass
+    return out
+
+
 def findings():
     """Every finding for the Updates doctor: the parts an update removed or broke, the update
     machinery's own failures, and the parts the box's kits would install differently."""
@@ -661,7 +725,7 @@ def findings():
             out += check()
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
             continue
-    for check in (lambda: _services(installed or {}), _held, _kits_behind):
+    for check in (lambda: _services(installed or {}), _held, _kits_behind, _held_skipped):
         try:
             out += check()
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
