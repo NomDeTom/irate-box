@@ -241,6 +241,7 @@ run sim_firmware_bundle.py
 run sim_proving.py
 run sim_factory.py
 run sim_toolkits.py
+run sim_kit_base_status.py
 run sim_rkboard.py
 run sim_rksetup.py
 run sim_rkimages.py

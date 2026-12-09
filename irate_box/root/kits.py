@@ -311,15 +311,52 @@ def _kit_added(state, but=None):
     return {p for k, v in state.items() if k != but for p in v.get("added", [])}
 
 
+def _stanza_name(stanza):
+    """A status stanza's package name, or "" when its first line is not a Package: line."""
+    head = stanza.strip("\n").split("\n", 1)[0]
+    return head[len("Package: ") :] if head.startswith("Package: ") else ""
+
+
+# apt-get check's list of installed packages it cannot satisfy, one per line as " name : Depends: ...".
+BROKEN_RE = re.compile(r"^ (\S+) : ")
+
+
+def _broken_packages(status):
+    """The packages in a status file apt-get check says have unmet dependencies. apt's own reading, not ours:
+    a dependency, an alternative and a version all count as apt counts them. Empty when it is content."""
+    out = run(
+        ["apt-get", "check", "-o", f"Dir::State::status={status}", "-o", "Debug::NoLocking=1"],
+        check=False,
+        timeout=300,
+    )
+    if out.returncode == 0:
+        return set()
+    names = set()
+    for line in out.stdout.splitlines():
+        m = BROKEN_RE.match(line)
+        if m:
+            names.add(m.group(1).split(":", 1)[0])  # apt prints the architecture on some packages
+    return names
+
+
 def _base_status(dest, leave_out):
-    """dpkg's status file without the packages kits added: what apt resolves a fetch against."""
-    gone = {f"Package: {p}" for p in leave_out}
+    """dpkg's status file without the packages kits added - and without any package that is left with an unmet
+    dependency because of that, the box as it would be with no toolkit installed: what apt resolves a fetch
+    against. Leaving the second kind in makes apt refuse the whole fetch ("Unmet dependencies"), as a base
+    package installed after a kit can depend on a package the kit added. Removed a round at a time until apt
+    agrees the status is consistent; writes only dest, in RAM."""
+    gone = set(leave_out)
     keep = [
-        s.strip("\n")
-        for s in DPKG_STATUS.read_text(errors="replace").split("\n\n")
-        if s.strip() and s.strip("\n").split("\n", 1)[0] not in gone
+        s.strip("\n") for s in DPKG_STATUS.read_text(errors="replace").split("\n\n") if s.strip() and _stanza_name(s)
     ]
-    dest.write_text("\n\n".join(keep) + "\n")
+    if gone:
+        for _ in range(50):
+            dest.write_text("\n\n".join(s for s in keep if _stanza_name(s) not in gone) + "\n")
+            broken = _broken_packages(dest) - gone
+            if not broken:
+                return
+            gone |= broken
+    dest.write_text("\n\n".join(s for s in keep if _stanza_name(s) not in gone) + "\n")
 
 
 def _deb_fields(path):

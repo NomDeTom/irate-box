@@ -192,6 +192,15 @@ def fake(cmd, timeout=0, check=True, env=None):
     if name == "apt-get":
         words = [a for i, a in enumerate(cmd[1:], 1) if not a.startswith("-") and cmd[i - 1] != "-o"]
         verb, pkgs = words[0], words[1:]
+        if verb == "check":
+            # As apt: an installed package whose dependency is not installed makes the status inconsistent.
+            status = Path(opt(cmd, "Dir::State::status")).read_text()
+            have = set(re.findall(r"^Package: (\S+)", status, re.M))
+            broken = {p for p in have if p in ARCHIVE and any(d not in have for d in ARCHIVE[p][1])}
+            if broken:
+                lines = "\n".join(f" {p} : Depends: x but it is not installed" for p in sorted(broken))
+                return R(f"The following packages have unmet dependencies:\n{lines}\n", rc=100)
+            return R()
         if verb == "update":
             return R()
         if verb == "install" and ("--download-only" in cmd or "--print-uris" in cmd):
