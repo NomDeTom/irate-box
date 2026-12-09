@@ -971,7 +971,7 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
                 why=kitdefs.why_left_out(kit, left_out, no_candidate),
             ),
         )
-    except Exception as exc:  # noqa: BLE001 - every failure is recorded, then re-raised unchanged
+    except Exception as exc:  # every failure is recorded, then re-raised unchanged
         with contextlib.suppress(OSError):
             _record_fetch(
                 kit_id,
