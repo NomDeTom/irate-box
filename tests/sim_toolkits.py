@@ -98,6 +98,7 @@ ARCHIVE = {
     "m4": ("1.4.19-4", []),
 }
 POLICY_FAIL = set()  # a package apt-cache cannot answer for at all
+HELD = set()  # packages apt-mark holds (the fetch leaves them out)
 installed = {"libc6", "strace"}
 versions = {}  # installed versions that differ from the archive's
 BOARD = {"arch": "armhf"}
@@ -172,6 +173,8 @@ def fake(cmd, timeout=0, check=True, env=None):
         if pkg in POLICY_FAIL:
             return R("", 100)
         return R(f"{pkg}:\n  Candidate: {ARCHIVE[pkg][0]}\n" if pkg in ARCHIVE else "")
+    if name == "apt-mark" and cmd[1:2] == ["showhold"]:
+        return R("".join(f"{p}\n" for p in sorted(HELD)))
     if name == "dpkg" and cmd[1:] == ["--print-architecture"]:
         return R(BOARD["arch"] + "\n")
     if name == "dpkg-deb" and cmd[1] == "-x":
@@ -1606,5 +1609,25 @@ check(
     res["state"] == "unavailable" and "no network" in res["why"],
     res,
 )
+# A package the administrator holds is left out of the fetch, logged, and recorded for the Updates doctor.
+kits.run = fake
+HELD.add("gdb")
+downloaded.clear()
+kits.fetch("small", budget_mb=10, log=lambda *a: None)
+man = kits.manifest("small")
+check(
+    "a held package is left out of the fetch, not downloaded",
+    "gdb" not in {p["name"] for p in man["packages"]} and "gdb" not in downloaded,
+    man["packages"],
+)
+check(
+    "  the fetch records it for the Updates doctor",
+    (kits.held_skipped().get("small") or {}).get("packages") == ["gdb"],
+    kits.held_skipped(),
+)
+HELD.clear()
+kits.fetch("small", budget_mb=10, log=lambda *a: None)
+check("  a later fetch with no hold clears the record", "small" not in kits.held_skipped(), kits.held_skipped())
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

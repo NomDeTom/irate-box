@@ -3466,9 +3466,29 @@ def _lists(log):
 NONE_WAITING = M("security-fix.updates.none", "No security updates are waiting.")
 
 
+def _held():
+    """The packages the administrator holds now (apt-mark showhold), by name."""
+    try:
+        out = run("apt-mark", "showhold", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {line.split(":")[0].strip() for line in (out.stdout or "").splitlines() if line.strip()}
+
+
 def _take(log, pkgs, install):
-    """The waiting security updates downloaded (the pattern's Fetch) or installed."""
+    """The waiting security updates downloaded (the pattern's Fetch) or installed. A package the administrator
+    holds is left out: a hold is their decision, and apt refuses a plan that would change one under -y."""
+    held = sorted(set(pkgs) & _held())
+    if held:
+        log.write(f"leaving out held packages: {', '.join(held)}\n")
+        pkgs = [p for p in pkgs if p not in held]
     if not pkgs:
+        if held:
+            return M(
+                "security-fix.updates.all-held",
+                "The waiting security updates are held by the administrator: {packages}.",
+                packages=held,
+            )
         return NONE_WAITING
     argv = ["apt-get", "install", "-y", "--only-upgrade"] + (
         ["-o", "Dpkg::Options::=--force-confold"] if install else ["--download-only"]
@@ -3483,19 +3503,30 @@ def _take(log, pkgs, install):
             )
         )
     if install:
-        return M(
+        done = M(
             "security-fix.updates.installed",
             {"one": "The box installed {n} security update.", "other": "The box installed {n} security updates."},
             n=len(pkgs),
         )
-    return M(
-        "security-fix.updates.downloaded",
-        {
-            "one": "The box downloaded {n} security update. It is ready to install.",
-            "other": "The box downloaded {n} security updates. They are ready to install.",
-        },
-        n=len(pkgs),
-    )
+    else:
+        done = M(
+            "security-fix.updates.downloaded",
+            {
+                "one": "The box downloaded {n} security update. It is ready to install.",
+                "other": "The box downloaded {n} security updates. They are ready to install.",
+            },
+            n=len(pkgs),
+        )
+    if held:
+        return sentences(
+            done,
+            M(
+                "security-fix.updates.held-skipped",
+                "Held packages left out: {packages}.",
+                packages=held,
+            ),
+        )
+    return done
 
 
 def install_security_updates(log_path):

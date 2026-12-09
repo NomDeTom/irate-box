@@ -54,6 +54,8 @@ WHEELHOUSE = ROOT / "wheelhouse"
 MANIFESTS = ROOT / "manifests"
 CHECKS = ROOT / "checks"
 INSTALLED = ROOT / "installed.json"
+# What a fetch left out because the administrator holds it: {kit: {at, packages}}, for the Updates doctor.
+HELD_SKIPPED = ROOT / "held-skipped.json"
 ID_RE = kitdefs.ID_RE
 PKG_RE = kitdefs.PKG_RE
 PIP_RE = kitdefs.PIP_RE
@@ -307,6 +309,31 @@ def _installed_packages():
     return set(_installed_versions())
 
 
+def held_packages():
+    """The packages the administrator holds (apt-mark showhold), by name: a fetch leaves them out, because a
+    hold is their decision and apt refuses a plan that would change one under -y."""
+    out = run(["apt-mark", "showhold"], check=False, timeout=60)
+    return {line.split(":")[0].strip() for line in (out.stdout or "").splitlines() if line.strip()}
+
+
+def held_skipped():
+    """What each kit's last fetch left out because the administrator holds it: {kit: {at, packages}}."""
+    data = _read(HELD_SKIPPED, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _record_held_skipped(kit_id, packages):
+    """Set (or with none clear) what the kit's fetch left out as held. Writes only when it changes."""
+    data = held_skipped()
+    before = dict(data)
+    if packages:
+        data[kit_id] = {"at": time.time(), "packages": sorted(packages)}
+    else:
+        data.pop(kit_id, None)
+    if data != before:
+        _write(HELD_SKIPPED, data)
+
+
 def _kit_added(state, but=None):
     return {p for k, v in state.items() if k != but for p in v.get("added", [])}
 
@@ -496,6 +523,9 @@ def _check(kit_id, kit, lists_max_hours, ram):
         archives = ram / "check-archives"
         archives.mkdir(exist_ok=True)
         packages, left_out, covered = _packages(kit, fetching=True)
+        held = sorted(set(packages) & held_packages())
+        if held:
+            packages = [p for p in packages if p not in held]
         no_candidate = _no_candidate(packages)
         if no_candidate:
             packages = [p for p in packages if p not in no_candidate]
@@ -630,6 +660,19 @@ def _fetch(kit_id, budget_mb, lists_max_hours, log, ram):
         _base_status(status, leave_out)
         base = {ln[len("Package: ") :] for ln in status.read_text().splitlines() if ln.startswith("Package: ")}
         packages, left_out, covered = _packages(kit, fetching=True)
+        held = sorted(set(packages) & held_packages())
+        if held:
+            packages = [p for p in packages if p not in held]
+            log(f"{kit_id}: leaving out {', '.join(held)}; the administrator holds them")
+        _record_held_skipped(kit_id, held)
+        if not packages:
+            raise Refused(
+                M(
+                    "kits.fetch.all-held",
+                    "Every package this toolkit needs is held by the administrator: {packages}.",
+                    packages=held,
+                )
+            )
         no_candidate = _no_candidate(packages)
         if no_candidate:
             packages = [p for p in packages if p not in no_candidate]

@@ -646,6 +646,50 @@ def _kits_behind():
     return out
 
 
+def _held_skipped():
+    """Packages a toolkit fetch left out because the administrator holds them (kits.held_skipped), so a fetch
+    that quietly caches less than the toolkit says is seen on Updates."""
+    out = []
+    try:
+        from irate_box.root import kits
+
+        for kit, rec in sorted(kits.held_skipped().items()):
+            packages = [p for p in (rec or {}).get("packages") or [] if isinstance(p, str)]
+            if not packages:
+                continue
+            out.append(
+                finding(
+                    f"parts-held-skipped:{kit}",
+                    M("update.parts-held-skipped.title", "Held packages left out of a fetch"),
+                    "note",
+                    M(
+                        "update.parts-held-skipped.said",
+                        {
+                            "one": "{n} held package was left out of the {kit} toolkit's fetch: {packages}.",
+                            "other": "{n} held packages were left out of the {kit} toolkit's fetch: {packages}.",
+                        },
+                        n=len(packages),
+                        kit=kit,
+                        packages=", ".join(packages[:8]),
+                    ),
+                    M(
+                        "update.parts-held-skipped.why",
+                        "A hold is the administrator's decision. The toolkit's cache is complete for everything "
+                        "else. Release the hold to cache these too.",
+                    ),
+                    M(
+                        "update.parts-held-skipped.fix",
+                        "If the hold is no longer wanted, unhold the package on Updates, then refresh the toolkit.",
+                    ),
+                    evidence=packages[:8],
+                    go=GO["toolkits"],
+                )
+            )
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        pass
+    return out
+
+
 def findings():
     """Every finding for the Updates doctor: the parts an update removed or broke, the update
     machinery's own failures, and the parts the box's kits would install differently."""
@@ -661,7 +705,7 @@ def findings():
             out += check()
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
             continue
-    for check in (lambda: _services(installed or {}), _held, _kits_behind):
+    for check in (lambda: _services(installed or {}), _held, _kits_behind, _held_skipped):
         try:
             out += check()
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):

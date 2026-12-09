@@ -6,6 +6,7 @@ a new kernel without its DKMS driver, a service that failed after the update, a 
 toolkit's offline copy behind what apt would install. dpkg, apt, dkms, systemctl and the paths are
 stood in. python3 tests/sim_update_parts.py"""
 
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +27,7 @@ os.environ.update(
     HUB_DPKG_LOG=str(log),
     HUB_KERNEL_MODULES=str(modules),
     HUB_UNATTENDED_LOG=str(unattended),
+    HUB_KITS_ROOT=str(T / "cache"),
 )
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -278,6 +280,20 @@ check(
     found["parts-kit:gps-time"]["status"] == "warn"
     and found["parts-kit:gps-time"]["summary"]["args"]["kit"] == "gps-time"
     and "4.6.1" in " ".join(found["parts-kit:gps-time"]["evidence"]),
+    found,
+)
+
+# A package a toolkit fetch left out because the administrator holds it: said on Updates.
+(T / "cache").mkdir(exist_ok=True)
+(T / "cache" / "held-skipped.json").write_text(
+    json.dumps({"drivers": {"at": 1, "packages": ["linux-headers-6.18.50+rpt-rpi-v8"]}})
+)
+found = ids(partswatch._held_skipped())
+check(
+    "a held package left out of a fetch: a note on Updates, naming the kit and the package",
+    found["parts-held-skipped:drivers"]["status"] == "note"
+    and found["parts-held-skipped:drivers"]["summary"]["args"]["kit"] == "drivers"
+    and "linux-headers-6.18.50+rpt-rpi-v8" in found["parts-held-skipped:drivers"]["summary"]["args"]["packages"],
     found,
 )
 

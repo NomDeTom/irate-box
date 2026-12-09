@@ -630,6 +630,28 @@ security.APT_ARCHIVES = apt_arch
 check("  fetched counted from apt's archives", security.fetched_debs(sim) == 0)
 (apt_arch / "libssl3_3.0.2+deb13u1_arm64.deb").write_bytes(b"")
 check("  … one downloaded", security.fetched_debs(sim) == 1)
+# A held waiting update: left out of the download and said, because a hold is the administrator's decision.
+real_run_held = security.run
+
+
+def held_run(*c, **k):
+    if c[:1] == ("apt-mark",):
+        return __import__("types").SimpleNamespace(stdout="libssl3\n", stderr="", returncode=0)
+    return real_run_held(*c, **k)
+
+
+security.run = held_run
+security.fix("autoupdate-set:0-1", None)
+calls.clear()
+got = security.fix("security-check", log)
+check(
+    "Fetch: a held waiting update is left out and said",
+    msg_ids(got)[1:] == ["security-fix.lists.done", "security-fix.updates.all-held"]
+    and args_of(got, "security-fix.updates.all-held") == {"packages": ["libssl3"]}
+    and not any("libssl3" in c for c in calls if isinstance(c, tuple) and "install" in c),
+    got,
+)
+security.run = real_run_held
 security.run, security.subprocess.run = real_run, real_sub
 security.fix("autoupdate-undo", None)
 hc = (REPO / "irate_box/root/hub_control.py").read_text()
