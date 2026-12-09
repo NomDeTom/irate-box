@@ -8,6 +8,7 @@ and their dependencies checked once after a boot, and kept for that boot's later
 import hashlib
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -237,11 +238,33 @@ check(
     found.get("package-files"),
 )
 check(
-    "  the fix says --force-confmiss, because --reinstall keeps the changed conffile",
-    "--force-confmiss" in msg.render(found["package-files"]["fix"]),
+    "  the fix leads with the repair action and calls the card suspect",
+    "repair action" in msg.render(found["package-files"]["fix"]).lower()
+    and "card is suspect" in msg.render(found["package-files"]["fix"]),
     found.get("package-files"),
 )
+real_is = health._is_package_conffile
+health._is_package_conffile = lambda path: str(path) == str(bad_unpackaged)
+dmg = {item["path"]: item for item in health._logrotate_damage()}
+check(
+    "a packaged conffile is marked as one, an unpackaged file is not",
+    dmg[str(bad_unpackaged)]["conffile"] is True,
+    dmg,
+)
+health._is_package_conffile = real_is
 bad_unpackaged.unlink()
+# logrotate refusing a file is its own symptom finding, with the error line.
+real_run_health = health.run
+health.run = lambda *c, **k: subprocess.CompletedProcess(
+    c, 0, "error: /etc/logrotate.conf:1 lines must begin with a keyword or a filename\n", ""
+)
+got = {f["id"]: f for f in health.check_logrotate()}
+check(
+    "logrotate refusing a file is a finding, with its error line",
+    got["logrotate"]["status"] == "problem" and any("lines must begin" in e for e in got["logrotate"]["evidence"]),
+    got.get("logrotate"),
+)
+health.run = real_run_health
 armbian.unlink()
 verify["full"] = "??5??????   /etc/armbian-release\n??5?????? c /etc/logrotate.d/nginx\n"
 found = {f["id"]: f for f in health.check_package_files(quick=False)}

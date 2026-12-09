@@ -8248,17 +8248,31 @@ def _logrotate_files():
     return out
 
 
+def _is_package_conffile(path):
+    """Whether dpkg owns the file and lists it among its conffiles. An unpackaged file (irate-box's pages entry,
+    Armbian's hardware monitor) is not."""
+    from irate_box.root import restore
+
+    said = run("dpkg", "-S", str(path), timeout=60)
+    if said.returncode:
+        return False
+    package = said.stdout.split(":", 1)[0].split(",")[0].strip()
+    return restore.is_conffile(path, package)
+
+
 def _logrotate_damage():
     """The logrotate configs that are not valid text. Armbian's hardware optimisation rewrites every one with
     sed -i at each boot, so a boot whose writes are lost leaves them all as 0xFF. Read each one, packaged or not,
-    so the finding names them all rather than only the files dpkg happens to list."""
+    so the finding names them all rather than only the files dpkg happens to list, and mark whether a package
+    owns it (a packaged conffile is restored from its .deb, an unpackaged one from its generator)."""
     out = []
     for path in _logrotate_files():
         try:
-            if _reads_bad_text(path):
-                out.append({"path": path, "conffile": True, "logrotate": True})
+            if not _reads_bad_text(path):
+                continue
         except OSError:
             continue
+        out.append({"path": path, "conffile": _is_package_conffile(path), "logrotate": True})
     return out
 
 
@@ -8332,9 +8346,9 @@ def _package_findings(damaged, scope):
                 ),
                 M(
                     "packages.damaged.fix",
-                    "Replace the SD card. For a packaged file, move it aside and reinstall its package with "
-                    "--force-confmiss, because --reinstall alone keeps the changed conffile. Unpackaged files come "
-                    "back when their own generator runs again. The Housecall doctor can examine the whole card first.",
+                    "Repair the files from the repair action here: a packaged file comes back from its .deb, and a "
+                    "generated one is rewritten by its own writer. Move a file aside as name.damaged rather than "
+                    "deleting it. The card is suspect: check it with the Housecall doctor.",
                 ),
                 notes=[n for n in (_housecall_note(),) if n],
                 commands=[f"sudo {CODE}/irate-box housecall --this-card"]
@@ -9414,6 +9428,43 @@ def check_living_will():
     return out
 
 
+def check_logrotate():
+    """Log rotation stopping: logrotate's own debug run names each refused file and the error it gave (its text
+    is /etc/logrotate.conf:1 lines must begin with a keyword, and so on). The package-file check names the damage
+    and the repair; this says the symptom, because while logrotate refuses a file the box's logs do not rotate."""
+    out = run("logrotate", "-d", str(LOGROTATE_CONF), timeout=120)
+    text = (out.stdout or "") + "\n" + (out.stderr or "")
+    errors = [line.strip() for line in text.splitlines() if line.strip().startswith("error:")]
+    if not errors:
+        return []
+    return [
+        finding(
+            "logrotate",
+            M("logrotate.title", "Log rotation"),
+            "problem",
+            M(
+                "logrotate.failed",
+                {
+                    "one": "Log rotation is stopped: logrotate refused {n} file.",
+                    "other": "Log rotation is stopped: logrotate refused {n} files.",
+                },
+                n=len(errors),
+            ),
+            M(
+                "logrotate.why",
+                "While logrotate refuses a file, the box's logs are not rotated and can fill the card.",
+            ),
+            M(
+                "logrotate.fix",
+                "Repair the refused files with the repair action on the package-files finding, then run logrotate "
+                "-d again.",
+            ),
+            evidence=errors[:5],
+            go=GO_CARD_WRITES,
+        )
+    ]
+
+
 def scan(quick=False):
     """Every check. quick is the usual run: the builds' size kept from the last full run rather than walked (the
     Lyra's slow step: 132.6 of a 143.5 s run), and the books' headers without opening each in Kiwix. Each check's
@@ -9459,6 +9510,7 @@ def scan(quick=False):
         check_idle,
         check_usb_filesystems,
         check_package_files,
+        check_logrotate,
         check_hardening,
         check_living_will,
         check_boards,
