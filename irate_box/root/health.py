@@ -8143,6 +8143,36 @@ def _git_blob(path):
     return sha.hexdigest()
 
 
+def _reads_bad_text(path, limit=8 << 20):
+    """Whether the file holds a byte text cannot (NUL or 0xFF) or is not UTF-8: a card that lost a write, in a file
+    that is text by design. Read past the cache, as _reads_all_ff does."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except (AttributeError, OSError):
+            pass
+        chunks, left = [], limit
+        while left > 0:
+            chunk = os.read(fd, min(1 << 20, left))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if not data:
+        return False
+    if b"\x00" in data or b"\xff" in data:
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
 def _git_tree():
     """irate-box's files at the installed commit, as {relative path: blob SHA-1}, from the updater's checkout; or
     (None, message) when the commit or the checkout is not there to check against."""
@@ -8199,6 +8229,10 @@ ARMBIAN_BY_DESIGN = re.compile(
 )
 
 
+# Logrotate's configs are text: armbian-ramlog edits them, but a byte text cannot have is a card's damage.
+LOGROTATE_CONFIG = re.compile(r"^/etc/logrotate\.conf$|^/etc/logrotate\.d/[^/]+$")
+
+
 def _by_design(path):
     return bool(CHANGED_BY_DESIGN.fullmatch(path) or (ARMBIAN_RELEASE.exists() and ARMBIAN_BY_DESIGN.fullmatch(path)))
 
@@ -8212,8 +8246,10 @@ def _package_findings(damaged, scope):
         path = Path(item["path"])
         if _by_design(item["path"]):
             try:
-                if path.exists() and _reads_all_ff(path):
-                    broken.append(item)  # changed by design, but this is a card's 0xFF: damage
+                if path.exists() and (
+                    _reads_all_ff(path) or (LOGROTATE_CONFIG.fullmatch(item["path"]) and _reads_bad_text(path))
+                ):
+                    broken.append(item)  # changed by design, but this is a card's damage
                     continue
             except OSError:
                 pass

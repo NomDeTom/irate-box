@@ -7,6 +7,7 @@ and their dependencies checked once after a boot, and kept for that boot's later
 
 import hashlib
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -182,6 +183,42 @@ check(
     found,
 )
 health._by_design = real_by_design
+# A logrotate config changed by design: valid text stays an edit; a byte text cannot have is damage.
+bad_log = T / "logrotate.conf"
+bad_log.write_bytes(b"\xff\xff\xffweekly\n")
+good_log = T / "logrotate-good.conf"
+good_log.write_text("# armbian-ramlog\nweekly\n")
+nul_log = T / "logrotate-nul.conf"
+nul_log.write_bytes(b"weekly\x00\n")
+latin_log = T / "logrotate-latin.conf"
+latin_log.write_bytes(b"caf\xe9\n")
+check(
+    "not text: a leading 0xFF, a NUL and non-UTF-8 are all said to be damage, valid text is not",
+    health._reads_bad_text(bad_log)
+    and health._reads_bad_text(nul_log)
+    and health._reads_bad_text(latin_log)
+    and not health._reads_bad_text(good_log),
+)
+real_lr = health.LOGROTATE_CONFIG
+health._by_design = lambda path: path in (str(bad_log), str(good_log)) or real_by_design(path)
+health.LOGROTATE_CONFIG = re.compile(re.escape(str(bad_log)))
+verify["full"] = f"??5?????? c {bad_log}\n"
+found = {f["id"]: f for f in health.check_package_files(quick=False)}
+check(
+    "a logrotate config that is not valid text is damage, though it is changed by design",
+    found["package-files"]["status"] == "problem" and found["package-files"]["evidence"] == [str(bad_log)],
+    found.get("package-files"),
+)
+health.LOGROTATE_CONFIG = re.compile(re.escape(str(good_log)))
+verify["full"] = f"??5?????? c {good_log}\n"
+found = {f["id"]: f for f in health.check_package_files(quick=False)}
+check(
+    "a logrotate config edited to valid text stays a by-design edit",
+    found["package-files"]["status"] == "ok" and "packages.by-design" in message_ids(found["package-files"]),
+    found.get("package-files"),
+)
+health._by_design = real_by_design
+health.LOGROTATE_CONFIG = real_lr
 armbian.unlink()
 verify["full"] = "??5??????   /etc/armbian-release\n??5?????? c /etc/logrotate.d/nginx\n"
 found = {f["id"]: f for f in health.check_package_files(quick=False)}
