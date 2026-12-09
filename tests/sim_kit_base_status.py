@@ -6,6 +6,7 @@ removing only the kits' packages left apt refusing the whole fetch with "Unmet d
 real stanzas from lyra-bench's dpkg status (tests/fixtures/lyra-bench-kits-base-status.txt).
 python3 tests/sim_kit_base_status.py"""
 
+import json
 import os
 import sys
 import tempfile
@@ -86,21 +87,31 @@ UNIVERSE = names(FIXTURE_TEXT)
 BY_NAME = {s.split("\n", 1)[0][len("Package: ") :]: s for s in stanzas(FIXTURE_TEXT)}
 
 
-def broken(text):
-    """The packages apt-get check would name: installed here, and a dependency no alternative satisfies."""
+def unmet(stanza, have, provided):
+    """The dependency groups this package has that nothing installed or provided satisfies."""
+    return [
+        " | ".join(group)
+        for group in groups(stanza)
+        if not any(a in have or a in provided or a not in UNIVERSE for a in group)
+    ]
+
+
+def status_have(text):
     have = names(text)
     provided = set()
     for name in have:
         if name in BY_NAME:
             provided |= provides(BY_NAME[name])
+    return have, provided
+
+
+def broken(text):
+    """The packages apt-get check would name: installed here, and a dependency no alternative satisfies."""
+    have, provided = status_have(text)
     out = set()
     for name in have:
-        if name not in BY_NAME:
-            continue
-        for group in groups(BY_NAME[name]):
-            if not any(a in have or a in provided or a not in UNIVERSE for a in group):
-                out.add(name)
-                break
+        if name in BY_NAME and unmet(BY_NAME[name], have, provided):
+            out.add(name)
     return out
 
 
@@ -123,7 +134,11 @@ def fake(cmd, timeout=0, check=True, env=None):
     if "check" in cmd:
         if not bad:
             return R("Reading package lists...\n")
-        lines = "\n".join(f" {p} : Depends: x but it is not installed" for p in sorted(bad))
+        have, provided = status_have(text)
+        lines = "\n".join(
+            f" {p} : Depends: {', '.join(unmet(BY_NAME[p], have, provided))} but it is not installed"
+            for p in sorted(bad)
+        )
         return R(f"Reading package lists...\nThe following packages have unmet dependencies:\n{lines}\n", rc=100)
     if "install" in cmd and bad:
         return R(
@@ -161,7 +176,8 @@ check(
 )
 
 dest = T / "status"
-kits._base_status(dest, LEAVE_OUT)
+said_log = []
+diag = kits._base_status(dest, LEAVE_OUT, log=said_log.append)
 base = dest.read_text()
 have = names(base)
 
@@ -198,6 +214,58 @@ check(
 check("base status: apt finds it consistent", broken(base) == set(), sorted(broken(base)))
 check("base status: a package the kits did not touch stays", {"libacl1", "libattr1"} <= have, sorted(have))
 
+# The diagnostics the update doctor reads, and the log that says which packages went and why.
+check("base status: it says how many rounds it took", diag.get("rounds", 0) >= 2, diag)
+check(
+    "base status: the diagnostics name the base packages it dropped",
+    {"gettext", "libnotify4", "libegl-mesa0", "stress-ng"} <= set(diag.get("dropped") or []),
+    diag.get("dropped"),
+)
+check(
+    "base status: the diagnostics keep the apt-get check lines that named them",
+    any("gettext" in ln and "gettext-base" in ln for ln in diag.get("lines") or []),
+    diag.get("lines"),
+)
+check(
+    "base status: the log names each round's packages and the result",
+    any("round 1" in ln and "gettext" in ln for ln in said_log) and any("left out over" in ln for ln in said_log),
+    said_log,
+)
+check(
+    "a refusal keeps apt's first E: line for the doctor",
+    kits._first_apt_error(
+        "apt-get install failed: E: Unmet dependencies. Try 'apt --fix-broken install'; E: more detail"
+    )
+    == "E: Unmet dependencies. Try 'apt --fix-broken install'",
+    kits._first_apt_error("apt-get install failed: E: Unmet dependencies."),
+)
+
+# A check that fails without naming a package (a lock, a timeout, an odd format) must say so, not fall
+# through as if the status were consistent.
+nameless_log = []
+
+
+def fake_nameless(cmd, timeout=0, check=True, env=None):
+    if "check" in cmd:
+        return R("E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 42.\n", rc=100)
+    return R("")
+
+
+kits.run = fake_nameless
+nameless_diag = kits._base_status(T / "status.nameless", LEAVE_OUT, log=nameless_log.append)
+check(
+    "base status: a check that names no package is reported, not swallowed",
+    (nameless_diag.get("check_failed") or {}).get("rc") == 100
+    and (nameless_diag.get("check_failed") or {}).get("errors", [""])[0].startswith("E: "),
+    nameless_diag,
+)
+check(
+    "base status: the log says the fetch will fail on an inconsistent base status",
+    any("without naming a package" in ln and "fetch will fail" in ln for ln in nameless_log),
+    nameless_log,
+)
+kits.run = fake
+
 # The fetch asks apt to resolve against this status; on the old status apt refused the whole request.
 r = kits.run(["apt-get", "install", "--print-uris", "-o", f"Dir::State::status={dest}", "some-package"], check=False)
 check("a fetch resolves against the consistent base status", r.returncode == 0, r.stdout.strip())
@@ -206,6 +274,64 @@ r = kits.run(
     ["apt-get", "install", "--print-uris", "-o", f"Dir::State::status={naive_dest}", "some-package"], check=False
 )
 check("and the old filtered status is refused, as the box was", r.returncode != 0)
+
+# The update doctor's findings for the same failure modes, from the real diagnostics above and a
+# check that named no package.
+from irate_box.root import hub_control as H  # noqa: E402 - the environment above is set for it
+
+(T / "cache").mkdir(exist_ok=True)
+(T / "cache" / "fetch-diagnostics.json").write_text(
+    json.dumps(
+        {
+            "recovery": {"state": "failed", "at": 1, "why": "E: Unmet dependencies.", "base": diag, "fetched_only": []},
+            "rockchip": {
+                "state": "failed",
+                "at": 1,
+                "why": "E: Unmet dependencies.",
+                "base": nameless_diag,
+                "fetched_only": [],
+            },
+            "security": {"state": "ok", "at": 1, "base": diag, "fetched_only": ["gettext"]},
+            "symbols": {"state": "failed", "at": 1, "why": "E: The package lists could not be parsed.", "base": {}},
+        }
+    )
+)
+found = {f["id"]: f for f in H.kits_findings()}
+a = found.get("kit-fetch:recovery") or {}
+check(
+    "doctor: a failed fetch says the base status is inconsistent, with the packages",
+    a.get("status") == "problem"
+    and a.get("summary", {}).get("id") == "update.kit-fetch.base-inconsistent"
+    and "gettext" in (a.get("summary", {}).get("args", {}).get("packages") or ""),
+    a,
+)
+check("doctor: it carries apt's first E: line", "E: Unmet dependencies." in a.get("evidence", []), a.get("evidence"))
+b = found.get("kit-fetch:rockchip") or {}
+check(
+    "doctor: a check that names no package is its own finding, with its return code and error line",
+    b.get("status") == "problem"
+    and b.get("summary", {}).get("id") == "update.kit-fetch.check-failed"
+    and (b.get("summary", {}).get("args", {}).get("rc")) == 100
+    and "Could not get lock" in (b.get("summary", {}).get("args", {}).get("error") or ""),
+    b,
+)
+c = found.get("kit-fetch:security") or {}
+check(
+    "doctor: a successful fetch that dropped base packages is a note, not a warning",
+    c.get("status") == "note"
+    and c.get("summary", {}).get("id") == "update.kit-fetch.dropped"
+    and c.get("summary", {}).get("args", {}).get("n") == len(diag["dropped"]),
+    c,
+)
+d = found.get("kit-fetch:symbols") or {}
+check(
+    "doctor: any other failed fetch carries apt's first E: line and the kit",
+    d.get("status") == "problem"
+    and d.get("summary", {}).get("id") == "update.kit-fetch.failed"
+    and d.get("summary", {}).get("args", {}).get("kit") == "symbols"
+    and d.get("summary", {}).get("args", {}).get("why") == "E: The package lists could not be parsed.",
+    d,
+)
 
 print(f"\n{fails} failure(s)")
 sys.exit(1 if fails else 0)

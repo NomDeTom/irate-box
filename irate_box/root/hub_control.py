@@ -5920,11 +5920,133 @@ def _clock_window_findings(now):
     ]
 
 
+def _toolkit_fetch_findings():
+    """The last notable fetch of each kit (kits.fetch_diagnostics): a failure, with apt's first E: line and the
+    base status it planned against, or a success that had to drop base packages to plan the kit."""
+    out = []
+    title = M("update.kit-fetch.title", "Toolkit fetches")
+    for kit, rec in sorted(kits.fetch_diagnostics().items()):
+        if not isinstance(rec, dict):
+            continue
+        base = rec.get("base") if isinstance(rec.get("base"), dict) else {}
+        dropped = [p for p in base.get("dropped") or [] if isinstance(p, str)]
+        lines = [ln for ln in base.get("lines") or [] if isinstance(ln, str)]
+        failed = rec.get("state") == "failed"
+        why = rec.get("why") if isinstance(rec.get("why"), str) else ""
+        check_failed = base.get("check_failed") if isinstance(base.get("check_failed"), dict) else None
+        if failed and check_failed:
+            out.append(
+                finding(
+                    f"kit-fetch:{kit}",
+                    title,
+                    "problem",
+                    M(
+                        "update.kit-fetch.check-failed",
+                        "The {kit} toolkit's fetch failed: apt-get check failed without naming packages "
+                        "({rc}): {error}.",
+                        kit=kit,
+                        rc=check_failed.get("rc"),
+                        error=(check_failed.get("errors") or ["?"])[0],
+                    ),
+                    M(
+                        "update.kit-fetch.check-failed.why",
+                        "The box plans each fetch as if no toolkit were installed. When apt cannot even say which "
+                        "packages are broken, every toolkit fetch fails the same way.",
+                    ),
+                    M(
+                        "update.kit-fetch.check-failed.fix",
+                        "Read the toolkit's log, repair the box's package state, then download the toolkit again.",
+                    ),
+                    notes=[M("update.kit-fetch.why-apt", "apt said: {why}", why=why)] if why else (),
+                    evidence=([why] if why else []) + (check_failed.get("errors") or [])[:3] + lines[:3],
+                    go=GO_TOOLKITS,
+                )
+            )
+        elif failed and dropped:
+            out.append(
+                finding(
+                    f"kit-fetch:{kit}",
+                    title,
+                    "problem",
+                    M(
+                        "update.kit-fetch.base-inconsistent",
+                        "The {kit} toolkit's fetch failed: the base status is inconsistent ({packages}).",
+                        kit=kit,
+                        packages=", ".join(dropped[:8]),
+                    ),
+                    M(
+                        "update.kit-fetch.base-inconsistent.why",
+                        "The box plans each fetch as if no toolkit were installed. Packages some kits added are "
+                        "needed by the base, so apt refuses the whole plan until they are left out.",
+                    ),
+                    M(
+                        "update.kit-fetch.base-inconsistent.fix",
+                        "Repair the box's package state, then download the toolkit again.",
+                    ),
+                    notes=[M("update.kit-fetch.why-apt", "apt said: {why}", why=why)] if why else (),
+                    evidence=([why] if why else []) + lines[:5],
+                    go=GO_TOOLKITS,
+                )
+            )
+        elif failed:
+            out.append(
+                finding(
+                    f"kit-fetch:{kit}",
+                    title,
+                    "problem",
+                    M(
+                        "update.kit-fetch.failed",
+                        "The {kit} toolkit's fetch failed: {why}.",
+                        kit=kit,
+                        why=why or "apt gave no reason",
+                    ),
+                    M(
+                        "update.kit-fetch.failed.why",
+                        "The toolkit's cache stops at its last good download. The box tries again on its schedule.",
+                    ),
+                    M(
+                        "update.kit-fetch.failed.fix",
+                        "Read the toolkit's log, then download the toolkit again while the box has internet.",
+                    ),
+                    evidence=[why] if why else [],
+                    go=GO_TOOLKITS,
+                )
+            )
+        elif dropped:
+            out.append(
+                finding(
+                    f"kit-fetch:{kit}",
+                    title,
+                    "note",
+                    M(
+                        "update.kit-fetch.dropped",
+                        {
+                            "one": "{n} base package was dropped to plan the {kit} toolkit: {packages}.",
+                            "other": "{n} base packages were dropped to plan the {kit} toolkit: {packages}.",
+                        },
+                        n=len(dropped),
+                        kit=kit,
+                        packages=", ".join(dropped[:8]),
+                    ),
+                    notes=[
+                        M(
+                            "update.kit-fetch.dropped.why",
+                            "The box plans each fetch as if no toolkit were installed. These base packages were left "
+                            "out so that plan is consistent. Each toolkit still caches its own dependencies.",
+                        )
+                    ],
+                    evidence=lines[:5],
+                    go=GO_TOOLKITS,
+                )
+            )
+    return out
+
+
 def kits_findings(now=None):
     """The toolkits: the cache's files against their manifests, its folder,
     its size against the budget the page set, and kits left installed."""
     now = now or time.time()
-    out = []
+    out = _toolkit_fetch_findings()
     title = M("update.kits-cache.title", "Toolkit cache")
     problems = kits.verify()
     if problems:
