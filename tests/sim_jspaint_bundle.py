@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 NomDeTom
 """JS Paint's offline build as the hub installs it: the manifest comes from the NomDeTom/jspaint
 fork's bundle workflow (no git clone, no adapt script), the retired adapt code and test are gone,
-and the librarian resolves the fork's irate-box-jspaint-* artifact. With JSPAINT_BUNDLE (a built
-box bundle folder) and JSPAINT_RELEASE_ZIP (the public release zip) set, it also checks that the
-box bundle has the gallery switched on while the public release has it off.
-python3 tests/sim_jspaint_bundle.py"""
+and the librarian resolves the fork's irate-box-jspaint-* artifact. The built-artifact check is
+optional: with JSPAINT_BUNDLE (a built box bundle folder) and JSPAINT_RELEASE_ZIP (the public
+release zip) set, it also checks that the box bundle has the gallery switched on while the public
+release has it off. python3 tests/sim_jspaint_bundle.py"""
 
 import json
 import os
@@ -49,13 +49,23 @@ check(
     },
     source,
 )
+EXPECTED_CONSENT = (
+    "This downloads JS Paint, Isaiah Odhner's MS Paint remake (github.com/1j01/jspaint), as the offline build "
+    "from github.com/NomDeTom/jspaint. A new web add-on starts disabled. After you enable it, the hub serves it to "
+    "the visitors that its Access setting lets open it. The offline build has no online sessions, Imgur upload or "
+    "Load From URL, is English only, and leaves out PDF import and the Head Tracker; a strict "
+    "Content-Security-Policy stops every request outside the box. Pictures can be saved to the device, or in this "
+    "box's gallery, where anyone who can open the add-on can see them; the working autosave stays in this "
+    "browser, where other web add-ons on the box can read it. Add JS Paint?"
+)
 check(
     "  and names the fork in its summary and consent, with the licence holder",
     all(
         "1j01" in str(manifest.get("addon", {}).get(k, ""))
         and "NomDeTom/jspaint" in str(manifest.get("addon", {}).get(k, ""))
         for k in ("summary", "consent")
-    ),
+    )
+    and manifest.get("addon", {}).get("consent") == EXPECTED_CONSENT,
     manifest.get("addon"),
 )
 check(
