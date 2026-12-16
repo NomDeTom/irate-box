@@ -59,8 +59,6 @@ check(
     ),
     out,
 )
-import shutil
-
 shutil.rmtree(T / "apps", ignore_errors=True)
 shutil.rmtree(T / "kit", ignore_errors=True)
 out = run(["draw"], room=True)
