@@ -6,6 +6,9 @@
 # a systemd container with irate-box installed) and tests/jsdom/ (the pages, with jsdom) need
 # more; each says how at the top.
 set -u
+# The suites check the modes the installer gives files on a box, as CI runs them: a caller's
+# desktop umask (002) must not change what the tests see.
+umask 022
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(dirname "$here")"
 failed=0
