@@ -17,13 +17,15 @@ from pathlib import Path
 from unittest import mock
 
 T = Path(tempfile.mkdtemp(prefix="jspaint-bundle-"))
-(T / "apps.d").mkdir()
+for d in ("apps.d", "addons", "control", "library"):
+    (T / d).mkdir()
 os.environ["HUB_STATE_DIR"] = str(T)
 os.environ["HUB_ETC_DIR"] = str(T)
 os.environ["HUB_GIT_ROOT"] = str(T / "git")
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from irate_box.hub import manifests
+from irate_box.hub import server as S
 from irate_box.library import librarian
 
 fails = 0
@@ -129,6 +131,110 @@ check(
     and resolved["sha256"] == "a" * 64
     and resolved["version"] == "run-7/9",
     resolved,
+)
+
+# An existing box that added JS Paint from the old git source: its manifest names the retired
+# adapt script, and its sources.json still holds the git source. It must stay listed and held
+# until accepted, then its source must move to the fork's bundle workflow.
+old = json.loads(json.dumps(manifest))
+old["source"] = {
+    "type": "git",
+    "repo": "https://github.com/1j01/jspaint",
+    "branch": "master",
+    "pin": "53be67ab8c47cc0d2168899e7481bc04839c4c81",
+    "adapt": "adapt_jspaint.py",
+}
+old["addon"]["consent"] = "old consent text"
+(T / "apps.d" / "jspaint.json").write_text(json.dumps(old))
+(T / "addons-consent.json").write_text(
+    json.dumps({"jspaint": {"at": 1, "how": "catalogue", "consent": old["addon"]["consent"]}})
+)
+(T / "library" / "sources.json").write_text(
+    json.dumps(
+        {
+            "policy": {},
+            "sources": [
+                {
+                    "name": "jspaint",
+                    "kind": "app",
+                    "type": "git",
+                    "repo": "https://github.com/1j01/jspaint",
+                    "branch": "master",
+                    "follow": "pinned",
+                    "enabled": True,
+                }
+            ],
+        }
+    )
+)
+(T / "addons" / "jspaint").mkdir()
+(T / "addons" / "jspaint" / "index.html").write_text("old")
+loaded, errors = manifests.load_local(builtin=builtin)
+check(
+    "an old git manifest naming the retired adapt script still loads as added",
+    [m["id"] for m in loaded] == ["jspaint"] and not errors,
+    (loaded, errors),
+)
+librarian.reload_apps()
+state = S.catalogue_sync()
+check(
+    "  the new catalogue entry waits for the owner's consent, keeping the old copy",
+    state.get("jspaint", {}).get("status") == "held"
+    and json.loads((T / "apps.d" / "jspaint.json").read_text())["source"]["type"] == "git",
+    state.get("jspaint"),
+)
+started = []
+S.library_start = lambda action, fn, kind="all": started.append(action) or True
+code, body = S.local_addons_action({"action": "accept", "id": "jspaint", "agree": True})
+sources = {s["name"]: s for s in librarian.load_config()["sources"]}
+check(
+    "accepting moves the stored source from the old git clone to the fork's bundle workflow",
+    code == 200
+    and sources.get("jspaint")
+    == {
+        "name": "jspaint",
+        "kind": "app",
+        "type": "nightly-link",
+        "repo": "NomDeTom/jspaint",
+        "workflow": "irate-box-bundle.yml",
+        "branch": "offline",
+        "pattern": "irate-box-jspaint-*",
+        "enabled": True,
+    },
+    (code, body, sources.get("jspaint")),
+)
+seen = []
+
+
+def fake_fetch_app(src, cand):
+    seen.append(src)
+    path = T / "library" / "apps" / "jspaint.zip"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"zip")
+    return path, {"app": "jspaint", "commit": "a" * 40, "ref": "offline", "built": "2026-12-16T00:00:00Z", "run": 7}
+
+
+cand = {
+    "version": "run-7/9",
+    "url": "https://nightly.link/NomDeTom/jspaint/actions/runs/7/irate-box-jspaint-a.zip",
+    "size": 1,
+    "zip": True,
+    "label": "run 7 (offline), artifact irate-box-jspaint-a",
+    "auth": None,
+}
+with (
+    mock.patch.object(librarian, "resolve", return_value=cand),
+    mock.patch.object(librarian, "fetch_app", side_effect=fake_fetch_app),
+):
+    outcome = librarian.update(["jspaint"], mode="fetch", log=lambda *_: None)
+check(
+    "  and the next update fetches the bundle artifact, not the old git clone",
+    bool(seen)
+    and seen[0]["type"] == "nightly-link"
+    and seen[0]["repo"] == "NomDeTom/jspaint"
+    and seen[0]["workflow"] == "irate-box-bundle.yml"
+    and "downloaded" in outcome.get("jspaint", ""),
+    (outcome, seen),
 )
 
 GALLERY_ITEMS = ("Save to the &box", "Open from the b&ox")

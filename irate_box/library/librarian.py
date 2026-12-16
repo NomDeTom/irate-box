@@ -465,6 +465,7 @@ APPS = manifests.installable(manifests.load_all())
 def reload_apps():
     global APPS
     APPS = manifests.installable(manifests.load_all())
+    reconcile_app_sources()
     return APPS
 
 
@@ -521,6 +522,51 @@ def default_app_source(name, via="nightly-link"):
         "branch": spec.get("branch", ""),
         "pattern": spec.get("pattern", f"irate-box-{name}-*"),
     }
+
+
+def _app_source_matches(name, src, spec):
+    """Whether a stored app source still names the same upstream kind as the manifest's source."""
+    if spec.get("type") == "git":
+        return src.get("type") == "git" and src.get("repo") == spec.get("repo")
+    if spec.get("type") == "bundle":
+        pattern = spec.get("pattern", f"irate-box-{name}-*")
+        return (
+            src.get("type") in ("nightly-link", "actions")
+            and src.get("repo") == spec.get("repo")
+            and src.get("workflow") == spec.get("workflow")
+            and src.get("pattern") == pattern
+        )
+    return True
+
+
+def _reconcile_app_source(src):
+    name = src.get("name")
+    if src.get("kind") != "app" or name not in APPS or not APPS[name].get("source"):
+        return src, False
+    spec = APPS[name]["source"]
+    if _app_source_matches(name, src, spec):
+        return src, False
+    via = src.get("type") if src.get("type") in ("nightly-link", "actions") else "nightly-link"
+    fixed = default_app_source(name, via=via)
+    if "enabled" in src:
+        fixed["enabled"] = src.get("enabled", True)
+    return fixed, True
+
+
+def reconcile_app_sources():
+    """Move stored app sources whose add-on manifest changed upstream (for example an old git
+    source to the fork's bundle workflow); returns True when anything changed."""
+    cfg = load_config()
+    changed = False
+    sources = []
+    for src in cfg["sources"]:
+        fixed, was = _reconcile_app_source(src)
+        changed = changed or was
+        sources.append(fixed)
+    if changed:
+        cfg["sources"] = sources
+        save_config(cfg)
+    return changed
 
 
 def installed_app(name):
@@ -2238,6 +2284,7 @@ def update(names=None, scheduled=False, download=True, log=print, mode=None):
     mode "check" only records it, "fetch" downloads and checks it without changing what is
     in use, "update" (the default; download=False means "check") puts it in use too.
     Returns {name: outcome}. One source failing never stops the others."""
+    reconcile_app_sources()
     cfg = load_config()
     policy = cfg["policy"]
     if scheduled:
@@ -2857,6 +2904,7 @@ def main(argv=None):
         elif args.cmd == "app-fetch":
             if args.app not in APPS:
                 raise LibrarianError(_unknown_app(APPS))
+            reconcile_app_sources()
             src = next(
                 (s for s in load_config()["sources"] if s["name"] == args.app),
                 validate_source(default_app_source(args.app)),

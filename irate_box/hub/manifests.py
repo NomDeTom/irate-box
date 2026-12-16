@@ -189,6 +189,10 @@ LOCAL_PATH_RE = re.compile(r"^(?![./])(?!.*\.\.)[A-Za-z0-9._~/-]*(\?[A-Za-z0-9._
 # What an add-on's pages may connect to: {box} is the hub's own host.
 CONNECT_RE = re.compile(r"^(wss?|https?)://(\{box\}|[a-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# Adapt scripts retired in favour of fork bundles. An add-on added from an older catalogue copy
+# may still name one in its stored manifest until the owner accepts the new entry; it is still
+# a hub script name, never arbitrary code, and running it fails safely when the file is gone.
+RETIRED_ADAPTS = {"adapt_jspaint.py"}
 WIDGETS = ("people", "qr", "system", "factory")
 PAGE_RE = re.compile(r"^[A-Za-z0-9_-]+\.html$")
 # A manifest's checks (declared.py runs them for the Security doctor, as root, so they only read):
@@ -798,7 +802,9 @@ def check_local(m, where="local manifest", builtin_ids=(), folder_ids=()):
             "adapt" not in src
             or (
                 re.fullmatch(r"^adapt_[a-z_]+\.py$", str(src["adapt"]))
-                and (CHECKOUT / "irate_box" / "library" / src["adapt"]).is_file()
+                and (
+                    (CHECKOUT / "irate_box" / "library" / src["adapt"]).is_file() or str(src["adapt"]) in RETIRED_ADAPTS
+                )
             ),
             "source.adapt: an adapt script of the hub's own (irate_box/library/adapt_*.py)",
         )
