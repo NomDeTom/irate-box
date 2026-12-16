@@ -74,6 +74,12 @@ The installer keeps user data and the administrator password.
                         room, with --with-collab) from the forks' Actions builds through nightly.link.
                         This needs no desktop build and no token. The administration pages
                         keep these apps current afterwards.
+  --with-addons LIST    with --make-offline-bundle: include these catalogue add-ons (comma-separated,
+                        for example jspaint or drawio) in the kit. Each is copied from this box's
+                        installed add-on when it has it, or downloaded from the add-on's fork workflow.
+                        Default: none.
+  --addons DIR          copy local add-on bundles from DIR (the kit's addons layout: <id>.json and
+                        <id>.zip) and install them as local add-ons, off until switched on in /admin.
   --tools               install the calculators from nomdetom.github.io, adapted for the hub.
                         The administration pages keep them current like the other apps.
   --with-notes          install SilverBullet at /notes/ (armv7, aarch64 and x86_64 only)
@@ -204,11 +210,12 @@ The installer keeps user data and the administrator password.
 EOF
 }
 
-SRC="" REPO="https://github.com/NomDeTom/irate-box" REPO_GIVEN=0 BRANCH="main" APPS_SRC="" DL_CACHE=""
+SRC="" REPO="https://github.com/NomDeTom/irate-box" REPO_GIVEN=0 BRANCH="main" APPS_SRC="" ADDONS_SRC="" DL_CACHE=""
 MAKE_BUNDLE="" BUNDLE_ARCHS="aarch64,armv7l"
 APPS_FROM_ACTIONS=0 WITH_TOOLS=0 WITH_NOTES=0 WITH_SYNC=0 WITH_TERM=0 WITH_MQTT=0 WITH_IRC=0 WITH_INSPIRCD=0 WITH_COLLAB=0 WITH_KIWIX=0 WITH_TAILSCALE=0 ADMIN_PW="" HUB_URL="/" ZIMS=()
 HUB_PORT="" TAKE_PORT_80=0 REMOVE=() WEB="" UPLINK="" RTC=auto NO_HTTPS=0 ALLOW_ADMIN_HTTP=0 NO_GIT=0 WITH_GIT=0 KEEP_SYSTEM=0
 NO_DEFAULT_KITS=0
+WITH_ADDONS=""
 PROFILE="" DURABILITY=""
 # The arguments as given, for the install record, with the password masked.
 ARGS_SHOWN="" _mask=0
@@ -239,6 +246,17 @@ while [ $# -gt 0 ]; do
 		;;
 	--apps)
 		APPS_SRC="$2"
+		shift 2
+		;;
+	--addons)
+		ADDONS_SRC="$2"
+		shift 2
+		;;
+	--with-addons)
+		case "$2" in
+		"" | *[!a-z0-9,-]*) die "--with-addons takes catalogue add-on ids separated by commas, for example jspaint" ;;
+		esac
+		WITH_ADDONS="${WITH_ADDONS:+$WITH_ADDONS,}$2"
 		shift 2
 		;;
 	--tools)
@@ -903,6 +921,40 @@ make_bundle() {
 			echo "    Missing offline component: the $app app. Download unavailable ($(tail -1 "$tmp/err" | sed 's/^librarian: //'))"
 		fi
 	done
+	if [ -n "$WITH_ADDONS" ]; then
+		echo "==> Add-ons"
+		install -d "$kit/addons"
+		for addon in $(printf '%s' "$WITH_ADDONS" | tr ',' ' '); do
+			manifest="$here/addons/$addon.json"
+			[ -f "$manifest" ] || die "--with-addons: no catalogue add-on named $addon"
+			cp "$manifest" "$kit/addons/$addon.json"
+			if [ -d "$STATE/addons/$addon" ] && [ -f "$STATE/addons/$addon/irate-box-bundle.json" ]; then
+				# A box making a kit of itself: copy its installed add-on, with no download.
+				[ ! -L "$STATE/addons/$addon" ] ||
+					die "$STATE/addons/$addon is a symlink. The installer will not copy $addon into the offline kit from a link."
+				python3 -c 'import sys, zipfile
+from pathlib import Path
+root, out = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            zf.write(path, path.relative_to(root).as_posix())
+' "$STATE/addons/$addon" "$kit/addons/$addon.zip"
+				echo "    $addon: this box's installed add-on ($STATE/addons/$addon)"
+				continue
+			fi
+			install -d "$tmp/apps.d"
+			cp "$manifest" "$tmp/apps.d/$addon.json"
+			if zip="$(HUB_STATE_DIR="$tmp" "$here/irate-box" librarian app-fetch "$addon" 2>"$tmp/err")"; then
+				cp "$zip" "$kit/addons/$addon.zip"
+				echo "    $addon: $(tail -1 "$tmp/err")"
+			else
+				rm -f "$kit/addons/$addon.json"
+				MISSING_N=$((MISSING_N + 1))
+				echo "    Missing offline component: the $addon add-on. Download unavailable ($(tail -1 "$tmp/err" | sed 's/^librarian: //'))"
+			fi
+		done
+	fi
 	rm -rf "$tmp"
 	echo "==> Release downloads for: $BUNDLE_ARCHS"
 	KIT_DL="$kit/downloads"
@@ -1014,6 +1066,7 @@ make_bundle() {
 		# see irate-box/install.sh --help. Debian's own packages still come from the box's apt.
 		here="$(cd "$(dirname "$0")" && pwd)"
 		set -- --src "$here/irate-box" --apps "$here/apps" --download-cache "$here/downloads" "$@"
+		if [ -d "$here/addons" ]; then set -- "$@" --addons "$here/addons"; fi
 		for z in "$here"/zim/*.zim; do [ -f "$z" ] && set -- "$@" --zim "$z"; done
 		bash -p "$here/irate-box/install.sh" "$@" || exit $?
 		# What the kit's maker chose to bring: the old box's state, git repositories, toolkits.
@@ -1722,6 +1775,34 @@ if [ "$(cat "$APPS/freeocd/VERSION" 2>/dev/null)" != "$FOCD_VERSION" ]; then
 	rm -rf "$tmp"
 fi
 [ ! -d "$APPS/freeocd" ] || install -m 644 "$CODE/config/freeocd-NOTICES.txt" "$APPS/freeocd/THIRD-PARTY-NOTICES.txt"
+# Local add-ons from a kit (--addons DIR): each bundle is installed by the librarian as a local
+# add-on (manifest in apps.d, consent and source recorded, files under addons/<id>/), off until
+# switched on in /admin.
+if [ -n "$ADDONS_SRC" ]; then
+	for manifest in "$ADDONS_SRC"/*.json; do
+		[ -e "$manifest" ] || continue
+		[ ! -L "$manifest" ] ||
+			die "$manifest is a symlink. The installer will not install an add-on manifest from a link."
+		addon="$(basename "$manifest" .json)"
+		case "$addon" in
+		"" | *[!a-z0-9-]* | [!a-z0-9]*) die "--addons: invalid add-on id $addon" ;;
+		esac
+		zip="$ADDONS_SRC/$addon.zip"
+		[ -e "$zip" ] || continue
+		[ ! -L "$zip" ] ||
+			die "$zip is a symlink. The installer will not install an add-on from a link."
+		say "Installing the $addon add-on from $ADDONS_SRC"
+		stage="$(mktemp -d)"
+		cp "$manifest" "$stage/$addon.json"
+		cp "$zip" "$stage/$addon.zip"
+		chown -R "$HUB_USER:$HUB_USER" "$stage"
+		chmod 700 "$stage"
+		if ! runuser -u "$HUB_USER" -- env HUB_STATE_DIR="$STATE" "$CODE/irate-box" librarian install-addon "$stage/$addon.json" "$stage/$addon.zip"; then
+			problem "the $addon add-on could not be installed from the kit"
+		fi
+		rm -rf "$stage"
+	done
+fi
 # ELIZA was a built-in add-on here (--with-eliza). It is a local add-on now, from
 # /admin's catalogue (addons/eliza.json), installed in $STATE/addons/ with no root. The old copy
 # goes, and so does its librarian source unless the local add-on has taken the name.

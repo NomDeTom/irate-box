@@ -48,6 +48,7 @@ policy.keep_old), github-token (optional, for actions), lock.
     librarian.py add-apps [APP ...]       add the default nightly.link source for each app
     librarian.py app-fetch APP            download and check APP's newest bundle; prints the
                                           zip's path (install.sh then has root unpack it)
+    librarian.py install-addon MANIFEST ZIP  install a local add-on from an offline kit
     librarian.py firmware [--check]       the firmware mirror for the web flasher (firmware.py)
     librarian.py holders [--check] [ID …] the App store's held releases (holder.py)
     librarian.py holders --survey OWNER/REPO [--window N]
@@ -96,6 +97,7 @@ TMP_DIR = LIB_DIR / "tmp"
 LOCK_FILE = LIB_DIR / "lock"
 PROGRESS_FILE = LIB_DIR / "progress.json"  # the download in flight, for /admin
 LIBRARY_XML = ZIM_DIR / "library.xml"
+ADDONS_CONSENT = STATE_DIR / "addons-consent.json"
 
 
 def book_home(name=None):
@@ -898,6 +900,43 @@ def install_local(name, zip_path):
         shutil.rmtree(new, ignore_errors=True)
     Path(zip_path).unlink(missing_ok=True)
     return f"{name}: installed {str(meta.get('commit', ''))[:7]} ({meta.get('ref')}, built {str(meta.get('built', ''))[:10]})"
+
+
+def install_addon(manifest_path, zip_path):
+    """Install a local add-on from an offline kit: write its manifest if absent, record consent and
+    its source if absent, then unpack the bundle with install_local (the hub's own add-on path)."""
+    try:
+        m = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LibrarianError(
+            M("library.addon.manifest", "The add-on manifest could not be read: {why}", why=str(exc))
+        ) from None
+    name = m.get("id") if isinstance(m, dict) else None
+    built = manifests.load()
+    builtin_ids = {x["id"] for x in built}
+    folder_ids = {x["id"] for x in built if (x.get("menu") or {}).get("addons")}
+    try:
+        manifests.check_local(m, f"{name}.json", builtin_ids, folder_ids)
+    except (manifests.ManifestError, AttributeError, TypeError) as exc:
+        raise LibrarianError(
+            M("library.addon.invalid", "The add-on manifest is not valid: {why}", why=str(exc))
+        ) from None
+    local = manifests.LOCAL_D / f"{name}.json"
+    if not local.exists():
+        local.parent.mkdir(parents=True, exist_ok=True)
+        tmp = local.with_name(f".{local.name}.new")
+        tmp.write_text(json.dumps(m, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, local)
+    consents = _read_json(ADDONS_CONSENT, {})
+    if name not in consents:
+        consents[name] = {"at": int(time.time()), "how": "catalogue", "consent": m["addon"]["consent"]}
+        _write_json(ADDONS_CONSENT, consents)
+    reload_apps()
+    if name not in APPS:
+        raise LibrarianError(_unknown_app(sorted(APPS)))
+    if not any(s["name"] == name for s in load_config()["sources"]):
+        add_source(default_app_source(name))
+    return install_local(name, zip_path)
 
 
 def rollback_local(name):
@@ -2808,6 +2847,9 @@ def main(argv=None):
     rb.add_argument("--without-drive", action="store_true")
     af = sub.add_parser("app-fetch")
     af.add_argument("app")
+    ia = sub.add_parser("install-addon")
+    ia.add_argument("manifest")
+    ia.add_argument("zip")
     fw = sub.add_parser("firmware")
     fw.add_argument("--check", action="store_true")
     pd = sub.add_parser("podcast")
@@ -2916,6 +2958,8 @@ def main(argv=None):
                 f"{args.app}: {meta.get('commit', '')[:7]} ({meta.get('ref')}, built {meta.get('built')})",
                 file=sys.stderr,
             )
+        elif args.cmd == "install-addon":
+            print(install_addon(args.manifest, args.zip))
     except LibrarianError as exc:
         print(f"librarian: {exc}", file=sys.stderr)
         return 1
