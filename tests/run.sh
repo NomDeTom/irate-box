@@ -199,7 +199,7 @@ run sim_manifest_docs.py
 run sim_install_queue.py
 run sim_install_pending.py
 run sim_source_words.py
-run sim_adapt_jspaint.py
+run sim_jspaint_bundle.py
 run sim_adapt_pdfjs.py
 run api_admin_gate.py
 run api_https_gate.py
