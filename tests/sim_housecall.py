@@ -16,7 +16,24 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 T = Path(tempfile.mkdtemp(prefix="housecall-"))
-os.environ.update(HUB_STATE_DIR=str(T / "state"), HUB_ETC_DIR=str(T / "etc"), HUB_PEER_KEY=str(T / "peer-key"))
+# The guard reads the box's own card and the mount a target is on from these paths: give it a
+# fake box whose root is an SD card, with the test folder on another device, not this host's mounts.
+proc, sysfs, mountinfo = T / "host/proc", T / "host/sys", T / "host/mountinfo"
+(proc / "self").mkdir(parents=True)
+for d in (sysfs / "class/block/mmcblk0p2", sysfs / "class/block/mmcblk0"):
+    d.mkdir(parents=True)
+(sysfs / "class/block/mmcblk0p2/partition").write_text("2\n")
+(sysfs / "class/block/mmcblk0/dev").write_text("179:0\n")
+mountinfo.write_text(f"1 0 179:2 / / rw - ext4 /dev/mmcblk0p2 rw\n2 1 8:17 / {T} rw - ext4 /dev/sdb1 rw\n")
+(proc / "self/mountinfo").write_text(mountinfo.read_text())
+os.environ.update(
+    HUB_STATE_DIR=str(T / "state"),
+    HUB_ETC_DIR=str(T / "etc"),
+    HUB_PEER_KEY=str(T / "peer-key"),
+    HUB_PROC=str(proc),
+    HUB_SYS=str(sysfs),
+    HUB_MOUNTINFO=str(mountinfo),
+)
 sys.path.insert(0, str(REPO))
 from irate_box.finding import message_ids
 from irate_box.msg import M, Refused

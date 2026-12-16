@@ -6,6 +6,9 @@
 # a systemd container with irate-box installed) and tests/jsdom/ (the pages, with jsdom) need
 # more; each says how at the top.
 set -u
+# The suites check the modes the installer gives files on a box, as CI runs them: a caller's
+# desktop umask (002) must not change what the tests see.
+umask 022
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(dirname "$here")"
 failed=0
@@ -199,7 +202,7 @@ run sim_manifest_docs.py
 run sim_install_queue.py
 run sim_install_pending.py
 run sim_source_words.py
-run sim_adapt_jspaint.py
+run sim_jspaint_bundle.py
 run sim_adapt_pdfjs.py
 run api_admin_gate.py
 run api_https_gate.py

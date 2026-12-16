@@ -76,17 +76,31 @@ for f in sorted((REPO / "addons").glob("*.json")) + sorted((REPO / "addons" / "t
     except M.ManifestError as exc:
         check(f"addons/{f.relative_to(REPO / 'addons')} passes", False, str(exc))
 
-for name in ("drawio", "jspaint"):
-    m = json.loads((REPO / "addons" / f"{name}.json").read_text())
-    adapt = REPO / "irate_box" / "library" / m["source"]["adapt"]
-    check(
-        f"{name}: a full commit pin and the hub's own adapt script",
-        len(m["source"]["pin"]) == 40
-        and all(c in "0123456789abcdef" for c in m["source"]["pin"])
-        and adapt.is_file()
-        and adapt.parent == REPO / "irate_box" / "library",
-        m["source"],
-    )
+drawio = json.loads((REPO / "addons" / "drawio.json").read_text())
+adapt = REPO / "irate_box" / "library" / drawio["source"]["adapt"]
+check(
+    "drawio: a full commit pin and the hub's own adapt script",
+    len(drawio["source"]["pin"]) == 40
+    and all(c in "0123456789abcdef" for c in drawio["source"]["pin"])
+    and adapt.is_file()
+    and adapt.parent == REPO / "irate_box" / "library",
+    drawio["source"],
+)
+jspaint = json.loads((REPO / "addons" / "jspaint.json").read_text())
+check(
+    "jspaint: the NomDeTom/jspaint fork's bundle workflow, with no adapt script on the box",
+    jspaint["source"]
+    == {
+        "type": "bundle",
+        "repo": "NomDeTom/jspaint",
+        "branch": "offline",
+        "workflow": "irate-box-bundle.yml",
+        "pattern": "irate-box-jspaint-*",
+    }
+    and not (REPO / "irate_box" / "library" / "adapt_jspaint.py").exists(),
+    jspaint["source"],
+)
+for name, m in (("drawio", drawio), ("jspaint", jspaint)):
     check(
         f"{name}: a tile that needs its own page, and no outside connection",
         m["tile"]["path"] == m["needs"] == "index.html" and not m.get("capabilities", {}).get("connect"),
