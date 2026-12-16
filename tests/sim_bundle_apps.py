@@ -82,6 +82,7 @@ check(
 A = Path(tempfile.mkdtemp(prefix="bundle-addons-"))
 (A / "here" / "addons").mkdir(parents=True)
 (A / "here" / "addons" / "jspaint.json").write_text((REPO / "addons" / "jspaint.json").read_text())
+(A / "here" / "addons" / "drawio.json").write_text((REPO / "addons" / "drawio.json").read_text())
 calls = A / "calls"
 (A / "here" / "irate-box").write_text(
     f"""#!/bin/sh
@@ -138,6 +139,16 @@ check(
     and (kit / "addons" / "jspaint.json").is_file()
     and called == "librarian app-fetch jspaint",
     (out, called, sorted(p.name for p in (kit / "addons").glob("*"))),
+)
+out, kit, called = run_addons("both", "jspaint,drawio")
+check(
+    "a kit made with --with-addons jspaint,drawio fetches both add-ons",
+    "MISSING=0" in out
+    and (kit / "addons" / "jspaint.zip").is_file()
+    and (kit / "addons" / "drawio.zip").is_file()
+    and (kit / "addons" / "drawio.json").is_file()
+    and set(called.splitlines()) == {"librarian app-fetch jspaint", "librarian app-fetch drawio"},
+    (out, called),
 )
 out, kit, called = run_addons("none", "")
 check(

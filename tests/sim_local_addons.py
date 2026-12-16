@@ -77,13 +77,17 @@ for f in sorted((REPO / "addons").glob("*.json")) + sorted((REPO / "addons" / "t
         check(f"addons/{f.relative_to(REPO / 'addons')} passes", False, str(exc))
 
 drawio = json.loads((REPO / "addons" / "drawio.json").read_text())
-adapt = REPO / "irate_box" / "library" / drawio["source"]["adapt"]
 check(
-    "drawio: a full commit pin and the hub's own adapt script",
-    len(drawio["source"]["pin"]) == 40
-    and all(c in "0123456789abcdef" for c in drawio["source"]["pin"])
-    and adapt.is_file()
-    and adapt.parent == REPO / "irate_box" / "library",
+    "drawio: the NomDeTom/drawio fork's irate-box-bundle workflow, with no adapt script on the box",
+    drawio["source"]
+    == {
+        "type": "bundle",
+        "repo": "NomDeTom/drawio",
+        "branch": "offline",
+        "workflow": "irate-box-bundle.yml",
+        "pattern": "irate-box-drawio-*",
+    }
+    and not (REPO / "irate_box" / "library" / "adapt_drawio.py").exists(),
     drawio["source"],
 )
 jspaint = json.loads((REPO / "addons" / "jspaint.json").read_text())
