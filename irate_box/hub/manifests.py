@@ -192,7 +192,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # Adapt scripts retired in favour of fork bundles. An add-on added from an older catalogue copy
 # may still name one in its stored manifest until the owner accepts the new entry; it is still
 # a hub script name, never arbitrary code, and running it fails safely when the file is gone.
-RETIRED_ADAPTS = {"adapt_jspaint.py"}
+RETIRED_ADAPTS = {"adapt_jspaint.py", "adapt_drawio.py"}
 WIDGETS = ("people", "qr", "system", "factory")
 PAGE_RE = re.compile(r"^[A-Za-z0-9_-]+\.html$")
 # A manifest's checks (declared.py runs them for the Security doctor, as root, so they only read):
