@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 NomDeTom
-"""The hub's shared texts (store.py's notepad and pastebin namespaces, one key "text" each): a visitor writes and
+"""The hub's shared text (store.py's notepad namespace, one key "text"): a visitor writes and
 reads the same document, the ETag saves a poll's body, a document over the size is refused, another key is not
 found, and the other namespaces are untouched. python3 tests/sim_shared_text.py"""
 
@@ -89,13 +89,6 @@ check(
     h3.sent["ETag"] != etag and json.loads(h3.body)["text"] == "second words",
     (h3.sent, h3.body),
 )
-handled, h4 = call("PUT", "/api/v2/pastebin/text", json.dumps({"text": "a config"}).encode())
-handled, h5 = call("GET", "/api/v2/pastebin/text")
-check(
-    "the paste bin is its own document",
-    h4.code == 200 and json.loads(h5.body)["text"] == "a config",
-    h5.body,
-)
 old_etag = h3.sent["ETag"]
 handled, hb = call("PUT", "/api/v2/notepad/text", json.dumps({"text": "mine"}).encode(), **{"If-Match": old_etag})
 check("a writer with the current ETag may save", handled and hb.code == 200 and hb.sent.get("ETag"), (hb.code, hb.sent))
@@ -107,8 +100,8 @@ check(
 )
 handled, hd = call("GET", "/api/v2/notepad/text")
 check("  the stored text is still the first writer's", json.loads(hd.body)["text"] == "mine", hd.body)
-handled, he = call("PUT", "/api/v2/pastebin/text", json.dumps({"text": "now", "updated": 1}).encode())
-handled, hf = call("GET", "/api/v2/pastebin/text")
+handled, he = call("PUT", "/api/v2/notepad/text", json.dumps({"text": "now", "updated": 1}).encode())
+handled, hf = call("GET", "/api/v2/notepad/text")
 check(
     "the box sets the time, not the visitor's clock",
     json.loads(hf.body)["updated"] != 1 and abs(json.loads(hf.body)["updated"] - __import__("time").time()) < 60,

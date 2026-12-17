@@ -42,12 +42,19 @@ from irate_box.msg import M
 
 # Namespaces the Excalidraw frontend uses. Scenes are shared drawings, rooms are
 # collaboration state, files are pasted images.
-# Two more are the hub's own shared documents, one text each (web/notepad.html and
-# web/pastebin.html): every visitor reads and writes the one key, "text".
-SHARED_NAMESPACES = ("notepad", "pastebin")
-BLOB_NAMESPACES = ("scenes", "rooms", "files") + SHARED_NAMESPACES
+# One more is the hub's own shared document (web/notepad.html): every visitor reads and
+# writes the one key, "text". The paste bin lives in its own namespace, one file per paste
+# under an unguessable id, with the old single "text" blob migrated on first use.
+SHARED_NAMESPACES = ("notepad",)
+PASTE_NAMESPACE = "pastebin"
+BLOB_NAMESPACES = ("scenes", "rooms", "files") + SHARED_NAMESPACES + (PASTE_NAMESPACE,)
 SHARED_KEY = "text"
 SHARED_MAX = 256 * 1024  # a note, a config, a log: not a file drop
+PASTE_MAX = 256 * 1024
+PASTE_MAX_LIVE = 200
+PASTE_TTL = 24 * 3600  # powered-on seconds; the hub sets this from paste_ttl_hours
+PASTE_MIGRATE_TTL = 24 * 3600  # the old single paste bin text's fresh default expiry when migrated
+PASTE_ID_BYTES = 24  # 192 bits, URL-safe
 
 # The upstream default, and the frontend can genuinely produce large pastes.
 MAX_BODY = int(os.environ.get("HUB_STORE_MAX_BODY", 50 * 1024 * 1024))
@@ -113,6 +120,18 @@ THUMB_LARGE = M(
 NO_LENGTH = M("drop.length.none", "Send the file with a Content-Length header.")
 NO_SPACE = M("drop.storage.full", "Insufficient free storage. Delete files from the box, then upload again.")
 INTERRUPTED = M("drop.upload.interrupted", "Upload interrupted. Upload the file again.")
+PASTE_LARGE = M("paste.large", "This paste is larger than {kb} KB. Paste a smaller one.", kb=PASTE_MAX >> 10)
+PASTE_EXPIRED = M("paste.expired", "This paste has expired.")
+PASTE_MISSING = M("paste.not-found", "Paste not found. It may have expired or been removed.")
+PASTE_READ_ONLY = M("paste.read-only", "A paste cannot be changed once it is created.")
+
+
+def paste_full():
+    return M(
+        "paste.full",
+        "The box already holds {max} live pastes, the most it keeps. Try again after one expires.",
+        max=PASTE_MAX_LIVE,
+    )
 
 
 def share_used(mb):
@@ -181,6 +200,23 @@ class TooLarge(Said):
                 mb=MAX_TOTAL >> 20,
             )
         )
+
+
+class PasteFull(Said):
+    """The live-paste cap: refused rather than deleting anyone's paste early."""
+
+    def __init__(self):
+        super().__init__(paste_full())
+
+
+class PasteExpired(Said):
+    def __init__(self):
+        super().__init__(PASTE_EXPIRED)
+
+
+class PasteMissing(Said):
+    def __init__(self):
+        super().__init__(PASTE_MISSING)
 
 
 def _fits(*blobs):
@@ -341,6 +377,114 @@ class Store:
                     return key
         # 16 digits colliding eight times running means something is badly wrong.
         raise RuntimeError("could not allocate a scene id")
+
+    # -- paste bin -------------------------------------------------------------
+
+    def _paste_path(self, key):
+        return self._blob_path(PASTE_NAMESPACE, key)
+
+    def _read_paste(self, path):
+        try:
+            meta = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        if (
+            not isinstance(meta, dict)
+            or not isinstance(meta.get("text"), str)
+            or not isinstance(meta.get("expires"), (int, float))
+            or not ID_RE.match(str(meta.get("id", "")))
+        ):
+            return None
+        return meta
+
+    def _paste_files_locked(self):
+        return [
+            path
+            for path in self._dir(PASTE_NAMESPACE).iterdir()
+            if path.is_file() and path.suffix != ".tmp" and path.name != SHARED_KEY and ID_RE.match(path.name)
+        ]
+
+    def _prune_pastes_locked(self, now):
+        """Delete expired pastes. Lock held; the old shared key is left for migrate_pastes."""
+        for path in self._paste_files_locked():
+            meta = self._read_paste(path)
+            if meta is not None and now >= meta["expires"]:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+
+    def _new_paste_locked(self, text, now, ttl):
+        for _ in range(8):
+            key = secrets.token_urlsafe(PASTE_ID_BYTES)
+            path = self._paste_path(key)
+            if path.exists():
+                continue
+            meta = {"id": key, "text": text, "created": now, "expires": now + int(ttl), "ttl": int(ttl)}
+            payload = json.dumps(meta).encode()
+            _fits(payload)
+            self._write(path, payload)
+            self._enforce_quota(keep={path})
+            return meta
+        raise RuntimeError("could not allocate a paste id")
+
+    def migrate_pastes(self):
+        """The old single pastebin text becomes one paste with the default expiry, or is retired
+        when empty. Called on paste-bin requests; returns the migrated paste's metadata or None."""
+        with self._lock:
+            old = self._paste_path(SHARED_KEY)
+            try:
+                raw = old.read_bytes()
+            except OSError:
+                return None
+            try:
+                body = json.loads(raw)
+            except (ValueError, RecursionError):
+                body = None
+            text = body.get("text") if isinstance(body, dict) and isinstance(body.get("text"), str) else ""
+            now = self.clock.ticks()
+            self._prune_pastes_locked(now)
+            meta = None
+            if text:
+                if len(self._paste_files_locked()) >= PASTE_MAX_LIVE:
+                    return None
+                meta = self._new_paste_locked(text, now, PASTE_MIGRATE_TTL)
+            try:
+                old.unlink()
+            except OSError:
+                pass
+            return meta
+
+    def create_paste(self, text, ttl=None):
+        ttl = int(PASTE_TTL if ttl is None else ttl)
+        with self._lock:
+            now = self.clock.ticks()
+            self._prune_pastes_locked(now)
+            if len(self._paste_files_locked()) >= PASTE_MAX_LIVE:
+                raise PasteFull()
+            return self._new_paste_locked(text, now, ttl)
+
+    def get_paste(self, key):
+        """The paste's metadata and the tick it was read at. Expired ones are deleted first."""
+        with self._lock:
+            now = self.clock.ticks()
+            path = self._paste_path(key)
+            if not path.exists():
+                self._prune_pastes_locked(now)
+                raise PasteMissing()
+            meta = self._read_paste(path)
+            if meta is None or meta.get("id") != key:
+                self._prune_pastes_locked(now)
+                raise PasteMissing()
+            if now >= meta["expires"]:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                self._prune_pastes_locked(now)
+                raise PasteExpired()
+            self._prune_pastes_locked(now)
+            return meta, now
 
     # -- saves API (gallery) --------------------------------------------------
 
@@ -1007,6 +1151,8 @@ def handle(handler, method, path, store, drop=None):
     if path.startswith(GLOBAL_PREFIX + "/"):
         rest = path[len(GLOBAL_PREFIX) + 1 :]
         namespace, _, key = rest.partition("/")
+        if namespace == PASTE_NAMESPACE:
+            return _handle_paste(handler, method, key, store)
         if namespace in SHARED_NAMESPACES:
             return _handle_shared(handler, method, namespace, key, store)
         return _handle_blob(handler, method, rest, store)
@@ -1065,6 +1211,88 @@ def _handle_shared(handler, method, namespace, key, store):
             _send_json(handler, 413, answer(exc))
             return True
         _send_json(handler, 200, {"ok": True}, {"ETag": _etag(data)})
+        return True
+    _send_json(handler, 405, say(BAD_METHOD))
+    return True
+
+
+def paste_view(meta, now):
+    return {
+        "id": meta["id"],
+        "text": meta["text"],
+        "ttl": int(meta.get("ttl", meta["expires"] - meta["created"])),
+        "expires_in": max(0, int(meta["expires"] - now)),
+    }
+
+
+def _handle_paste(handler, method, key, store):
+    """The paste bin: POST /api/v2/pastebin/ creates, GET /api/v2/pastebin/<id> reads; a paste is
+    read-only, expires by hubclock ticks, and is deleted when its link is read after expiry."""
+    store.migrate_pastes()
+    if not key:
+        if method != "POST":
+            _send_json(handler, 405, say(BAD_METHOD))
+            return True
+        data = _read_body(handler)
+        if data is None:
+            _send_json(handler, 413, say(body_too_large()))
+            return True
+        if len(data) > PASTE_MAX * 6 + 4096:
+            _send_json(handler, 413, say(PASTE_LARGE))
+            return True
+        try:
+            body = json.loads(data)
+        except (ValueError, RecursionError):
+            _send_json(handler, 400, say(BAD_JSON))
+            return True
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            _send_json(handler, 400, say(BAD_JSON))
+            return True
+        text = body["text"]
+        size = len(text.encode("utf-8"))
+        if size > PASTE_MAX:
+            _send_json(handler, 413, say(PASTE_LARGE))
+            return True
+        if not _within_share(handler, store.budget, size, MAX_TOTAL):
+            return True
+        try:
+            meta = store.create_paste(text)
+        except TooLarge as exc:
+            _send_json(handler, 413, answer(exc))
+            return True
+        except PasteFull as exc:
+            _send_json(handler, 507, answer(exc))
+            return True
+        _spend(handler, store.budget, size)
+        _send_json(
+            handler,
+            201,
+            {
+                "id": meta["id"],
+                "path": f"/notepad.html#paste={meta['id']}",
+                "ttl": meta["ttl"],
+                "expires_in": meta["expires"] - meta["created"],
+            },
+        )
+        return True
+    if not ID_RE.match(key):
+        _send_json(handler, 400, say(BAD_ID))
+        return True
+    if method == "GET":
+        try:
+            meta, now = store.get_paste(key)
+        except PasteExpired as exc:
+            _send_json(handler, 410, answer(exc))
+            return True
+        except PasteMissing as exc:
+            _send_json(handler, 404, answer(exc))
+            return True
+        view = paste_view(meta, now)
+        view["path"] = f"/notepad.html#paste={meta['id']}"
+        _send_json(handler, 200, view)
+        return True
+    if method in ("POST", "PUT", "PATCH", "DELETE"):
+        _send_json(handler, 405, say(PASTE_READ_ONLY))
         return True
     _send_json(handler, 405, say(BAD_METHOD))
     return True
