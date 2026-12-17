@@ -7356,18 +7356,7 @@ body.admin .pin-overlay h3 {
   resize: vertical;
 }
 .mode-toggle {
-  display: flex;
-  gap: 0.4rem;
   margin: 0 auto 1.25rem;
-}
-.mode-toggle .action-btn[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-.mode-toggle .action-btn[aria-pressed="true"]:hover:not(:disabled) {
-  color: var(--accent-ink);
-  filter: brightness(1.1);
 }
 .paste-text,
 .paste-body {

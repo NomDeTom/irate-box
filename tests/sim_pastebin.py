@@ -121,6 +121,13 @@ try:
     )
     handled, h5 = call(s, "DELETE", f"/api/v2/pastebin/{pid}")
     check("  nor deleted through the paste API", handled and h5.code == 405, h5.code)
+    for blank in ("", "   \n\t  "):
+        handled, hblank = paste_call(s, blank)
+        check(
+            f"  an empty or whitespace-only paste ({blank!r}) is refused with 400",
+            handled and hblank.code == 400 and "empty" in hblank.json().get("error", "").lower(),
+            (hblank.code, hblank.body),
+        )
     handled, h6 = call(s, "PUT", "/api/v2/pastebin/text", json.dumps({"text": "old key"}).encode())
     handled, h7 = call(s, "GET", "/api/v2/pastebin/text")
     check(

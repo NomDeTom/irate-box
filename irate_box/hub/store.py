@@ -121,6 +121,7 @@ NO_LENGTH = M("drop.length.none", "Send the file with a Content-Length header.")
 NO_SPACE = M("drop.storage.full", "Insufficient free storage. Delete files from the box, then upload again.")
 INTERRUPTED = M("drop.upload.interrupted", "Upload interrupted. Upload the file again.")
 PASTE_LARGE = M("paste.large", "This paste is larger than {kb} KB. Paste a smaller one.", kb=PASTE_MAX >> 10)
+PASTE_EMPTY = M("paste.empty", "The paste is empty. Type some text first.")
 PASTE_EXPIRED = M("paste.expired", "This paste has expired.")
 PASTE_MISSING = M("paste.not-found", "Paste not found. It has expired or was removed.")
 PASTE_READ_ONLY = M("paste.read-only", "A paste cannot be changed once it is created.")
@@ -207,6 +208,11 @@ class PasteFull(Said):
 
     def __init__(self):
         super().__init__(paste_full())
+
+
+class PasteEmpty(Said):
+    def __init__(self):
+        super().__init__(PASTE_EMPTY)
 
 
 class PasteExpired(Said):
@@ -445,7 +451,7 @@ class Store:
             now = self.clock.ticks()
             self._prune_pastes_locked(now)
             meta = None
-            if text:
+            if text.strip():
                 if len(self._paste_files_locked()) >= PASTE_MAX_LIVE:
                     return None
                 meta = self._new_paste_locked(text, now, PASTE_MIGRATE_TTL)
@@ -456,6 +462,8 @@ class Store:
             return meta
 
     def create_paste(self, text, ttl=None):
+        if not text.strip():
+            raise PasteEmpty()
         ttl = int(PASTE_TTL if ttl is None else ttl)
         with self._lock:
             now = self.clock.ticks()
@@ -1272,6 +1280,9 @@ def _handle_paste(handler, method, key, store):
             _send_json(handler, 400, say(BAD_JSON))
             return True
         text = body["text"]
+        if not text.strip():
+            _send_json(handler, 400, say(PASTE_EMPTY))
+            return True
         size = len(text.encode("utf-8"))
         if size > PASTE_MAX:
             _send_json(handler, 413, say(PASTE_LARGE))
@@ -1280,6 +1291,9 @@ def _handle_paste(handler, method, key, store):
             return True
         try:
             meta = store.create_paste(text)
+        except PasteEmpty as exc:
+            _send_json(handler, 400, answer(exc))
+            return True
         except TooLarge as exc:
             _send_json(handler, 413, answer(exc))
             return True

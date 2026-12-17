@@ -50,19 +50,36 @@ const t = (n) => n.textContent.replace(/\s+/g, ' ').trim();
 const hidden = (id) => d.getElementById(id).hidden;
 (async () => {
   await wait();
+  const modeGroup = d.querySelector('.mode-toggle');
+  const modeChips = modeGroup ? [...modeGroup.querySelectorAll('.chip')] : [];
   check('starts in Notepad mode with the shared text and no paste bin', !hidden('notepad-mode') && hidden('pastebin-mode')
-    && d.getElementById('mode-notepad').getAttribute('aria-pressed') === 'true' && /Notepad/.test(t(d.getElementById('page-heading'))));
+    && d.getElementById('mode-notepad').getAttribute('aria-checked') === 'true' && /Notepad/.test(t(d.getElementById('page-heading'))));
+  check('  the Notepad | Paste bin switch is a chip group, as on /admin', !!modeGroup
+    && modeGroup.classList.contains('chip-group') && modeGroup.getAttribute('role') === 'radiogroup'
+    && modeChips.length === 2 && modeChips.every((c) => c.classList.contains('chip') && c.getAttribute('role') === 'radio'));
 
   d.getElementById('mode-pastebin').click();
   await wait();
   check('the toggle switches the page to Paste bin mode', hidden('notepad-mode') && !hidden('pastebin-mode')
-    && w.location.hash === '#paste' && d.getElementById('mode-pastebin').getAttribute('aria-pressed') === 'true'
+    && w.location.hash === '#paste' && d.getElementById('mode-pastebin').getAttribute('aria-checked') === 'true'
+    && d.getElementById('mode-notepad').getAttribute('aria-checked') === 'false'
     && /Paste bin/.test(t(d.getElementById('page-heading'))) && !hidden('paste-create') && hidden('paste-read'));
 
   const area = d.getElementById('paste-text');
+  const createButton = d.getElementById('paste-create-btn');
+  const postsBefore = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/v2/pastebin/').length;
+  check('an empty paste: Create link is off with a message, and sends nothing', createButton.disabled
+    && /Type some text/.test(t(d.getElementById('paste-state'))), t(d.getElementById('paste-state')));
+  area.value = '   \n\t  ';
+  area.dispatchEvent(new w.Event('input', { bubbles: true }));
+  createButton.click();
+  await wait();
+  check('  whitespace-only is refused too', createButton.disabled && /Type some text/.test(t(d.getElementById('paste-state')))
+    && postsBefore() === 0, t(d.getElementById('paste-state')));
   area.value = 'hostname = box\nport = 1883';
   area.dispatchEvent(new w.Event('input', { bubbles: true }));
-  d.getElementById('paste-create-btn').click();
+  check('  typing real text offers Create link', !createButton.disabled);
+  createButton.click();
   await wait(60);
   const id = 'a'.repeat(32);
   check('Create link posts the paste and opens its link', calls.some((c) => c.method === 'POST' && c.url === '/api/v2/pastebin/'
@@ -83,6 +100,29 @@ const hidden = (id) => d.getElementById(id).hidden;
   await wait();
   check('Copy link puts its link on the clipboard', copied === `http://box.local/notepad.html#paste=${id}`, copied);
 
+  // Plain HTTP: navigator.clipboard is absent or refuses, and execCommand("copy") takes the selected text.
+  Object.defineProperty(w.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async () => { throw new Error('clipboard needs HTTPS'); } },
+  });
+  let selected = '';
+  d.execCommand = (command) => { selected = w.getSelection().toString(); return command === 'copy'; };
+  copied = '';
+  d.getElementById('paste-copy').click();
+  await wait();
+  check('Copy falls back to execCommand over plain HTTP', selected === 'hostname = box\nport = 1883'
+    && /^Copied\.$/.test(t(d.getElementById('paste-copy-state'))), { selected, said: t(d.getElementById('paste-copy-state')) });
+  selected = '';
+  d.getElementById('paste-copy-link').click();
+  await wait();
+  check('Copy link falls back too', selected === `http://box.local/notepad.html#paste=${id}`
+    && /^Link copied\.$/.test(t(d.getElementById('paste-copy-state'))), { selected, said: t(d.getElementById('paste-copy-state')) });
+  d.execCommand = () => false;
+  d.getElementById('paste-copy').click();
+  await wait();
+  check('  If both fail it says it could not copy', /Could not copy/.test(t(d.getElementById('paste-copy-state'))),
+    t(d.getElementById('paste-copy-state')));
+
   expired.add('b'.repeat(32));
   w.location.hash = `paste=${'b'.repeat(32)}`;
   await wait(60);
@@ -92,6 +132,8 @@ const hidden = (id) => d.getElementById(id).hidden;
   d.getElementById('mode-notepad').click();
   await wait();
   check('the toggle returns to the shared Notepad', !hidden('notepad-mode') && hidden('pastebin-mode')
+    && d.getElementById('mode-notepad').getAttribute('aria-checked') === 'true'
+    && d.getElementById('mode-pastebin').getAttribute('aria-checked') === 'false'
     && /Notepad/.test(t(d.getElementById('page-heading'))));
   console.log(`failures: ${fails}`);
   process.exit(fails ? 1 : 0);

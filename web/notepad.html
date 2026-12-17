@@ -19,9 +19,9 @@
     <div class="theme-picker" role="group" aria-label="Theme" data-i18n-aria-label="notepad.header.aria-theme"></div>
   </header>
 
-  <div class="mode-toggle" role="group" aria-label="Mode" data-i18n-aria-label="notepad.mode.aria">
-    <button class="action-btn selected" id="mode-notepad" type="button" aria-pressed="true" data-i18n="notepad.mode.notepad">Notepad</button>
-    <button class="action-btn" id="mode-pastebin" type="button" aria-pressed="false" data-i18n="notepad.mode.pastebin">Paste bin</button>
+  <div class="chip-group mode-toggle" role="radiogroup" aria-label="Mode" data-i18n-aria-label="notepad.mode.aria">
+    <button class="chip selected" id="mode-notepad" type="button" role="radio" aria-checked="true" data-i18n="notepad.mode.notepad">Notepad</button>
+    <button class="chip" id="mode-pastebin" type="button" role="radio" aria-checked="false" data-i18n="notepad.mode.pastebin">Paste bin</button>
   </div>
 
   <section id="notepad-mode">
@@ -45,7 +45,7 @@
         <textarea id="paste-text" class="shared-text-area paste-text" rows="16" spellcheck="false" translate="no"></textarea>
       </label>
       <div class="library-buttons">
-        <button class="action-btn primary" id="paste-create-btn" type="button" data-i18n="notepad.paste.create">Create link</button>
+        <button class="action-btn primary" id="paste-create-btn" type="button" disabled data-i18n="notepad.paste.create">Create link</button>
         <span class="setting-desc" id="paste-state" role="status" data-i18n="notepad.paste.ready">Paste bin: create a link to share text.</span>
       </div>
     </div>
