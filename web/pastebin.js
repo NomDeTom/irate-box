@@ -111,7 +111,7 @@
     const seq = ++loadSeq;
     showRead();
     if (!ID_RE.test(id)) {
-      showError("Paste not found. It may have expired or been removed.");
+      showError("Paste not found. It has expired or was removed.");
       return;
     }
     meta.textContent = "Reading the paste…";

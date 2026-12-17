@@ -7365,7 +7365,7 @@ class Handler(BaseHTTPRequestHandler):
                         refused.say(
                             M(
                                 "settings.value.invalid",
-                                "Invalid setting value. Enter a value within the allowed range.",
+                                "Invalid setting value. Enter a value in the range shown.",
                             )
                         ),
                     )

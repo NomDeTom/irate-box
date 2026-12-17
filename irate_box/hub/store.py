@@ -122,7 +122,7 @@ NO_SPACE = M("drop.storage.full", "Insufficient free storage. Delete files from 
 INTERRUPTED = M("drop.upload.interrupted", "Upload interrupted. Upload the file again.")
 PASTE_LARGE = M("paste.large", "This paste is larger than {kb} KB. Paste a smaller one.", kb=PASTE_MAX >> 10)
 PASTE_EXPIRED = M("paste.expired", "This paste has expired.")
-PASTE_MISSING = M("paste.not-found", "Paste not found. It may have expired or been removed.")
+PASTE_MISSING = M("paste.not-found", "Paste not found. It has expired or was removed.")
 PASTE_READ_ONLY = M("paste.read-only", "A paste cannot be changed once it is created.")
 
 
