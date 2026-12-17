@@ -4,7 +4,7 @@
   "tile": {
     "icon": "🛋️",
     "name": "ELIZA",
-    "desc": "Rule-based chatbot"
+    "desc": "The original Small Language Model"
   },
   "menu": {
     "title": "ELIZA",
