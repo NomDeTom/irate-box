@@ -5,7 +5,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title data-i18n="notepad.head.title">Notepad · Hub</title>
+  <title id="page-title" data-i18n="notepad.head.title">Notepad · Hub</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
   <link rel="stylesheet" href="/style.css">
   <script src="/themes.js"></script>
@@ -14,12 +14,17 @@
 <body class="shared-text" data-shared="notepad">
   <header>
     <nav class="head-nav"><a class="head-btn labelled" href="/help.html" title="Quick help" data-i18n-title="notepad.header.tip-quick-help" data-i18n="notepad.header.help"><span class="head-emoji" aria-hidden="true">🛟</span> Help</a><a class="head-btn labelled" href="/" title="Back to the hub" data-i18n-title="notepad.header.tip-back-hub" data-i18n="notepad.header.hub"><span class="head-emoji" aria-hidden="true">🏠</span> Hub</a></nav>
-    <h1 data-i18n="notepad.header.heading">📝 Notepad</h1>
-    <p class="subtitle" data-i18n="notepad.header.subtitle">A shared page of words for everyone on the box. Everyone who can open this page sees and can change it.</p>
+    <h1 id="page-heading" data-i18n="notepad.header.heading">📝 Notepad</h1>
+    <p class="subtitle" id="page-subtitle" data-i18n="notepad.header.subtitle">A shared page of words for everyone on the box. Everyone who can open this page sees and can change it.</p>
     <div class="theme-picker" role="group" aria-label="Theme" data-i18n-aria-label="notepad.header.aria-theme"></div>
   </header>
 
-  <section>
+  <div class="chip-group mode-toggle" role="radiogroup" aria-label="Mode" data-i18n-aria-label="notepad.mode.aria">
+    <button class="chip selected" id="mode-notepad" type="button" role="radio" aria-checked="true" data-i18n="notepad.mode.notepad">Notepad</button>
+    <button class="chip" id="mode-pastebin" type="button" role="radio" aria-checked="false" data-i18n="notepad.mode.pastebin">Paste bin</button>
+  </div>
+
+  <section id="notepad-mode">
     <label class="setting" data-i18n="notepad.body.label">
       <span class="setting-name">The shared text</span>
       <span class="setting-desc">Anything here is public to everyone on the box. It stays until someone changes or clears it.</span>
@@ -32,8 +37,35 @@
     <p class="setting-desc" data-i18n="notepad.body.note">The page reads the box every few seconds. Your unsaved words are not written over.</p>
   </section>
 
+  <section id="pastebin-mode" hidden>
+    <div id="paste-create">
+      <label class="setting" data-i18n="notepad.paste.label">
+        <span class="setting-name">Your paste</span>
+        <span class="setting-desc">Anyone with the link can read it. It cannot be changed after it is created.</span>
+        <textarea id="paste-text" class="shared-text-area paste-text" rows="16" spellcheck="false" translate="no"></textarea>
+      </label>
+      <div class="library-buttons">
+        <button class="action-btn primary" id="paste-create-btn" type="button" disabled data-i18n="notepad.paste.create">Create link</button>
+        <span class="setting-desc" id="paste-state" role="status" data-i18n="notepad.paste.ready">Paste bin: create a link to share text.</span>
+      </div>
+    </div>
+    <div id="paste-read" hidden>
+      <p class="setting-desc" id="paste-meta"></p>
+      <p class="setting-desc" id="paste-url"></p>
+      <div class="library-buttons" id="paste-actions">
+        <button class="action-btn" id="paste-copy" type="button" data-i18n="notepad.paste.copy">Copy</button>
+        <button class="action-btn" id="paste-copy-link" type="button" data-i18n="notepad.paste.copy-link">Copy link</button>
+        <button class="action-btn" id="paste-new" type="button" data-i18n="notepad.paste.new">New paste</button>
+        <span class="setting-desc" id="paste-copy-state" role="status"></span>
+      </div>
+      <pre id="paste-body" class="paste-body" translate="no"></pre>
+    </div>
+    <p class="setting-desc bad" id="paste-message" role="status"></p>
+  </section>
+
   <script src="/i18n.js"></script>
   <script src="/hub.js"></script>
   <script src="/shared-text.js"></script>
+  <script src="/pastebin.js"></script>
 </body>
 </html>

@@ -140,8 +140,8 @@
 		}
 	}
 
-	# The shared pages (the notepad and the paste bin): public, private or off like the
-	# apps. Off hides the page and refuses what it writes; the hub's shared text is gated too.
+	# The shared page (notepad.html, with paste bin mode) and the old /pastebin.html
+	# redirect: public, private or off like the apps, all behind Notepad's one switch.
 	handle /notepad.html {
 		import {$HUB_ACCESS_DIR:/etc/caddy/irate-box-access}/notepad.caddy*
 		root * {$HUB_STATIC:/home/user/irate-box/web}
@@ -149,7 +149,7 @@
 		file_server
 	}
 	handle /pastebin.html {
-		import {$HUB_ACCESS_DIR:/etc/caddy/irate-box-access}/pastebin.caddy*
+		import {$HUB_ACCESS_DIR:/etc/caddy/irate-box-access}/notepad.caddy*
 		root * {$HUB_STATIC:/home/user/irate-box/web}
 		header Cache-Control "no-cache"
 		file_server
@@ -161,7 +161,7 @@
 		}
 	}
 	handle /api/v2/pastebin/* {
-		import {$HUB_ACCESS_DIR:/etc/caddy/irate-box-access}/pastebin.caddy*
+		import {$HUB_ACCESS_DIR:/etc/caddy/irate-box-access}/notepad.caddy*
 		reverse_proxy 127.0.0.1:8000 {
 			header_up X-Irate-Via {env.HUB_VIA_SECRET}
 		}

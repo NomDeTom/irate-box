@@ -7354,7 +7354,7 @@ body.admin .pin-overlay h3 {
   font-weight: 600;
 }
 
-/* One shared text (notepad.html, pastebin.html): the box's own page, everyone reads and writes it. */
+/* One shared text (notepad.html): the box's own page, everyone reads and writes it. */
 .shared-text-area {
   width: 100%;
   min-height: 18rem;
@@ -7362,6 +7362,28 @@ body.admin .pin-overlay h3 {
   font: inherit;
   line-height: 1.45;
   resize: vertical;
+}
+.mode-toggle {
+  margin: 0 auto 1.25rem;
+}
+.paste-text,
+.paste-body {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+.paste-body {
+  width: 100%;
+  min-height: 6rem;
+  max-height: 70vh;
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--surface);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Music (music.html): the drop's audio files as one playlist. */

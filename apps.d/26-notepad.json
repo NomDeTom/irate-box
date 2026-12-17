@@ -4,7 +4,7 @@
   "tile": {
     "icon": "📝",
     "name": "Notepad",
-    "desc": "A shared page of words for everyone on the box",
+    "desc": "A shared page of words, and paste bin links that expire",
     "href": "/notepad.html"
   },
   "admin": {"title": "Notepad", "icon": "📝"}

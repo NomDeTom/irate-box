@@ -2223,6 +2223,60 @@
             role="status"
             hidden
           ></p>
+          <h3 data-i18n="admin.saved.h-notepad">
+            Notepad and paste bin
+          </h3>
+          <form id="notepad-settings" class="library-form">
+            <div class="aw-field">
+              <span
+                class="aw-label"
+                id="notepad-tile-label"
+                data-i18n="admin.saved.label-notepad-tile"
+                >Tile on the hub</span
+              >
+              <div
+                class="chip-group"
+                id="notepad-tile-chips"
+                role="radiogroup"
+                aria-labelledby="notepad-tile-label"
+              >
+                <button
+                  type="button"
+                  class="chip selected"
+                  role="radio"
+                  aria-checked="true"
+                  data-tile="notepad"
+                  disabled
+                  data-i18n="admin.saved.opt-tile-notepad"
+                >
+                  Notepad
+                </button>
+                <button
+                  type="button"
+                  class="chip"
+                  role="radio"
+                  aria-checked="false"
+                  data-tile="pastebin"
+                  disabled
+                  data-i18n="admin.saved.opt-tile-pastebin"
+                >
+                  Paste bin
+                </button>
+              </div>
+            </div>
+            <label data-i18n="admin.saved.label-paste-ttl"
+              >Paste bin retention period (hours of powered-on time, 1 to
+              72)
+              <input name="paste_ttl_hours" type="number" min="1" max="72" step="1"
+            /></label>
+            <button
+              class="action-btn primary"
+              type="submit"
+              data-i18n="admin.saved.btn-save-notepad"
+            >
+              Save
+            </button>
+          </form>
         </section>
 
         <section class="admin-pane" id="made" aria-labelledby="made-title">
@@ -2266,6 +2320,33 @@
               <span class="setting-desc"
                 >The shared notebook: every page and attachment, as a zip</span
               >
+            </li>
+            <li id="made-pastes-line">
+              <span class="setting-name" data-i18n="admin.made.pastes-name"
+                >Pastes</span
+              >
+              <span
+                class="setting-desc"
+                id="made-pastes"
+                data-i18n="admin.made.pastes-reading"
+                >Reading the pastes…</span
+              >
+              <span class="library-buttons">
+                <button
+                  class="action-btn small"
+                  id="paste-clear-btn"
+                  type="button"
+                  data-i18n="admin.made.btn-clear-pastes"
+                >
+                  Clear all pastes
+                </button>
+              </span>
+              <span
+                class="setting-desc action-note"
+                id="made-pastes-note"
+                role="status"
+                hidden
+              ></span>
             </li>
           </ul>
         </section>

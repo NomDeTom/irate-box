@@ -2929,6 +2929,7 @@ const NS_LABEL = {
   rooms: "collaboration rooms",
   files: "pasted images",
   saves: "gallery",
+  pastebin: "paste bin links",
 };
 
 function thumbFor(id) {
@@ -2965,6 +2966,12 @@ function renderStore(data) {
       (dr.ttl
         ? `. Each file stays ${Math.round(dr.ttl / 3600)} hours of powered-on time.`
         : ". Files stay until the storage limit is reached.");
+  }
+  const pastes = Number(data.pastes) || 0;
+  const madePastes = document.getElementById("made-pastes");
+  // TODO(i18n): the live-paste count set from script needs catalogue IDs for its forms.
+  if (madePastes) {
+    madePastes.textContent = pastes ? `${pastes} live paste${pastes === 1 ? "" : "s"}.` : "No live pastes.";
   }
   document.getElementById("store-clear").replaceChildren(
     ...["scenes", "rooms", "files"].map((ns) =>
@@ -3089,8 +3096,27 @@ async function loadStore() {
   }
 }
 
-// --- settings: the store's cap and expiry -----------------------------------------
+// --- settings: the store's cap, expiry, and the Notepad/paste bin tile --------
 const storeForm = document.getElementById("store-settings");
+const notepadForm = document.getElementById("notepad-settings");
+let notepadSec = null;
+const notepadTileChips = [...document.querySelectorAll("#notepad-tile-chips .chip")];
+function drawNotepadTileChips() {
+  const value = notepadSec ? notepadSec.get("notepad_tile") : "notepad";
+  const off = !notepadSec || !notepadSec.loaded() || notepadSec.saving();
+  notepadTileChips.forEach((chip) => {
+    const on = chip.dataset.tile === value;
+    chip.classList.toggle("selected", on);
+    chip.setAttribute("aria-checked", String(on));
+    chip.disabled = off;
+  });
+}
+notepadTileChips.forEach((chip) => {
+  chip.addEventListener("click", () => {
+    if (!notepadSec || chip.disabled || notepadSec.get("notepad_tile") === chip.dataset.tile) return;
+    notepadSec.set("notepad_tile", chip.dataset.tile);
+  });
+});
 async function loadStoreSettings() {
   try {
     const reply = await getJSON("/admin/settings");
@@ -3099,6 +3125,10 @@ async function loadStoreSettings() {
       store_save_ttl_hours: reply.store_save_ttl_hours,
       drop_max_total_mb: reply.drop_max_total_mb,
       drop_ttl_hours: reply.drop_ttl_hours,
+    });
+    notepadSec.fill({
+      notepad_tile: reply.notepad_tile,
+      paste_ttl_hours: reply.paste_ttl_hours,
     });
   } catch (_) {
     /* the landing-page block already reports a failed read */
@@ -3114,6 +3144,45 @@ const storeSec = AW.form(storeForm, {
     loadStore();
     return "Saved. The new storage limit applies when the box next writes data.";
   },
+});
+notepadSec = AW.form(notepadForm, {
+  label: "Notepad and paste bin",
+  extra: { notepad_tile: { set: () => drawNotepadTileChips() } },
+  save: async (c) => {
+    await postJSON("/admin/settings", {
+      notepad_tile: c.notepad_tile,
+      paste_ttl_hours: Number(c.paste_ttl_hours),
+    });
+    // TODO(i18n): this save confirmation set from script needs a catalogue ID.
+    return "Saved. The tile and the new paste retention apply from now on.";
+  },
+});
+const pasteClearButton = document.getElementById("paste-clear-btn");
+pasteClearButton.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  // TODO(i18n): the clear confirmation and its button label set from script need catalogue IDs.
+  if (
+    !await AW.confirmHere(
+      "Delete every paste? This cannot be undone. Links to existing pastes stop working. Notepad is not changed.",
+      { anchor: button, label: "Clear all pastes" },
+    )
+  )
+    return;
+  AW.setBusy(button, true);
+  try {
+    const reply = await postJSON("/admin/pastebin/clear", {});
+    const removed = Number(reply.removed) || 0;
+    // TODO(i18n): the removed-count message set from script needs catalogue IDs and plural rules.
+    say(`Removed ${removed} paste${removed === 1 ? "" : "s"}.`, true, noteEl("made-pastes-note"));
+    const madePastes = document.getElementById("made-pastes");
+    // TODO(i18n): this no-pastes message set from script needs the same catalogue ID as the count above.
+    if (madePastes) madePastes.textContent = "No live pastes.";
+    loadStore();
+  } catch (err) {
+    say(err.message, false, noteEl("made-pastes-note"));
+  } finally {
+    AW.setBusy(button, false);
+  }
 });
 
 // --- password -----------------------------------------------------------------------
