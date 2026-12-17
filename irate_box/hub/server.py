@@ -5087,6 +5087,7 @@ def store_snapshot():
         "saves": [store.public_meta(m) for m in STORE.list_saves()],
         "usage": STORE.usage(),
         "drop": DROP.usage(),
+        "pastes": STORE.live_pastes(),
     }
 
 
@@ -7554,6 +7555,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/admin/store":
             self.send_json(*store_action(payload))
+            return
+
+        if path == "/admin/pastebin/clear":
+            if not self._https():
+                self.send_json(403, refused.say(HTTPS_ONLY_SAID))
+                return
+            self.send_json(200, {"removed": STORE.clear_pastes()})
             return
 
         if path == "/admin/git":

@@ -245,7 +245,7 @@ try:
         [str(REPO / "irate-box"), "server"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
 
-    def go(method, path, body=None, admin=False):
+    def go(method, path, body=None, admin=False, https=False, extra=None):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         headers = {
             "Host": f"127.0.0.1:{port}",
@@ -253,8 +253,11 @@ try:
             "Origin": f"http://127.0.0.1:{port}",
             "Sec-Fetch-Site": "same-origin",
         }
+        if https:
+            headers.update({"X-Forwarded-For": "192.168.4.20", "X-Forwarded-Proto": "https"})
         if admin:
             headers.update({"X-Irate-Front": SECRET, "X-Irate-Admin": "1"})
+        headers.update(extra or {})
         c.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=headers)
         r = c.getresponse()
         raw = r.read()
@@ -323,6 +326,70 @@ try:
             and 'href="/notepad.html"' in home
             and '<span class="name">Paste bin</span>' not in home,
             home[:400] if isinstance(home, str) else home,
+        )
+
+        # Clearing every paste: admin-only, HTTPS-only, notepad untouched.
+        st_note, _ = go("PUT", "/api/v2/notepad/text", {"text": "keep the notepad text"})
+        st_paste, first_new = go("POST", "/api/v2/pastebin/", {"text": "clear me"})
+        first_new_id = first_new.get("id", "")
+        st_paste2, new_paste = go("POST", "/api/v2/pastebin/", {"text": "clear me too"})
+        paste_id = new_paste.get("id", "")
+        st_snapshot, snapshot = go("GET", "/admin/store", admin=True)
+        check(
+            "the User data page's Pastes count says how many live pastes there are",
+            st_snapshot == 200 and snapshot.get("pastes") == 4,
+            (st_snapshot, snapshot.get("pastes")),
+        )
+        st_refused_no_admin, _ = go("POST", "/admin/pastebin/clear", {}, https=True)
+        st_refused_front_only, _ = go("POST", "/admin/pastebin/clear", {}, https=True, extra={"X-Irate-Front": SECRET})
+        st_refused_http, _ = go("POST", "/admin/pastebin/clear", {}, admin=True)
+        st_still, still_there = go("GET", f"/api/v2/pastebin/{paste_id}")
+        check(
+            "clearing all pastes is refused without the admin or over plain HTTP, and pastes stay",
+            st_refused_no_admin == 403
+            and st_refused_front_only == 403
+            and st_refused_http == 403
+            and st_still == 200
+            and still_there.get("id") == paste_id,
+            (st_refused_no_admin, st_refused_front_only, st_refused_http, st_still, still_there),
+        )
+        st_clear, cleared = go("POST", "/admin/pastebin/clear", {}, admin=True, https=True)
+        st_after_one, after_one = go("GET", f"/api/v2/pastebin/{one.get('id', '')}")
+        st_after_two, after_two = go("GET", f"/api/v2/pastebin/{two.get('id', '')}")
+        st_after_first_new, after_first_new = go("GET", f"/api/v2/pastebin/{first_new_id}")
+        st_after_new, after_new = go("GET", f"/api/v2/pastebin/{paste_id}")
+        st_note_get, note = go("GET", "/api/v2/notepad/text")
+        st_clear_again, cleared_again = go("POST", "/admin/pastebin/clear", {}, admin=True, https=True)
+        st_zero, zero = go("GET", "/admin/store", admin=True)
+        check(
+            "clearing all pastes deletes every paste, says how many, and leaves the notepad text",
+            st_note == 200
+            and st_paste == 201
+            and st_paste2 == 201
+            and st_clear == 200
+            and cleared.get("removed") == 4
+            and st_after_one == 404
+            and st_after_two == 404
+            and st_after_first_new == 404
+            and st_after_new == 404
+            and st_note_get == 200
+            and note.get("text") == "keep the notepad text"
+            and st_clear_again == 200
+            and cleared_again.get("removed") == 0
+            and st_zero == 200
+            and zero.get("pastes") == 0,
+            (
+                st_note,
+                st_paste,
+                st_clear,
+                cleared,
+                st_after_one,
+                st_after_two,
+                st_after_first_new,
+                st_after_new,
+                note,
+                cleared_again,
+            ),
         )
     finally:
         hub.terminate()

@@ -486,6 +486,29 @@ class Store:
             self._prune_pastes_locked(now)
             return meta, now
 
+    def live_pastes(self):
+        """How many live (unexpired) pastes there are; expired ones are deleted on the way."""
+        self.migrate_pastes()
+        with self._lock:
+            now = self.clock.ticks()
+            self._prune_pastes_locked(now)
+            return len(self._paste_files_locked())
+
+    def clear_pastes(self):
+        """Delete every file in the paste bin namespace (the notepad is its own namespace);
+        returns how many were removed."""
+        with self._lock:
+            removed = 0
+            for path in self._dir(PASTE_NAMESPACE).iterdir():
+                if not path.is_file() or path.suffix == ".tmp":
+                    continue
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+            return removed
+
     # -- saves API (gallery) --------------------------------------------------
 
     def save(self, kind, name, payload, thumb=None, key=None, proof=None, lock_new=None, lock_next=None, marks=None):
