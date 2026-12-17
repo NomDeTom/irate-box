@@ -280,6 +280,7 @@ if (factoryCard) {
       link.textContent = r.version;
       const boards = r.boards && r.boards.length ? ` (${r.boards.join(', ')}${r.more ? `, +${r.more}` : ''})` : '';
       row.append(link, document.createTextNode(`${r.built ? ' built here' : ''}${boards}`));
+      row.title = `${r.version}${r.built ? ' built here' : ''}${boards}`;
       return row;
     }));
     if (releases.length) fReleases.prepend(document.createTextNode('Flash: '));
