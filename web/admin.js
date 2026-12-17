@@ -2929,6 +2929,7 @@ const NS_LABEL = {
   rooms: "collaboration rooms",
   files: "pasted images",
   saves: "gallery",
+  pastebin: "paste bin links",
 };
 
 function thumbFor(id) {
@@ -3089,8 +3090,9 @@ async function loadStore() {
   }
 }
 
-// --- settings: the store's cap and expiry -----------------------------------------
+// --- settings: the store's cap, expiry, and the Notepad/paste bin tile --------
 const storeForm = document.getElementById("store-settings");
+const notepadForm = document.getElementById("notepad-settings");
 async function loadStoreSettings() {
   try {
     const reply = await getJSON("/admin/settings");
@@ -3099,6 +3101,10 @@ async function loadStoreSettings() {
       store_save_ttl_hours: reply.store_save_ttl_hours,
       drop_max_total_mb: reply.drop_max_total_mb,
       drop_ttl_hours: reply.drop_ttl_hours,
+    });
+    notepadSec.fill({
+      notepad_tile: reply.notepad_tile,
+      paste_ttl_hours: reply.paste_ttl_hours,
     });
   } catch (_) {
     /* the landing-page block already reports a failed read */
@@ -3113,6 +3119,16 @@ const storeSec = AW.form(storeForm, {
     );
     loadStore();
     return "Saved. The new storage limit applies when the box next writes data.";
+  },
+});
+const notepadSec = AW.form(notepadForm, {
+  label: "Notepad and paste bin",
+  save: async (c) => {
+    await postJSON("/admin/settings", {
+      notepad_tile: c.notepad_tile,
+      paste_ttl_hours: Number(c.paste_ttl_hours),
+    });
+    return "Saved. The tile and the new paste retention apply from now on.";
   },
 });
 

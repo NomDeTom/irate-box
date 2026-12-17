@@ -2223,6 +2223,40 @@
             role="status"
             hidden
           ></p>
+          <h3 data-i18n="admin.saved.h-notepad">
+            Notepad and paste bin
+          </h3>
+          <form id="notepad-settings" class="library-form">
+            <label data-i18n="admin.saved.label-notepad-tile"
+              >Tile on the hub
+              <select name="notepad_tile">
+                <option value="notepad" data-i18n="admin.saved.opt-tile-notepad">
+                  Notepad
+                </option>
+                <option value="pastebin" data-i18n="admin.saved.opt-tile-pastebin">
+                  Paste bin
+                </option>
+              </select>
+            </label>
+            <label data-i18n="admin.saved.label-paste-ttl"
+              >Paste bin retention period (hours of powered-on time, 1 to
+              72)
+              <input name="paste_ttl_hours" type="number" min="1" max="72" step="1"
+            /></label>
+            <button
+              class="action-btn primary"
+              type="submit"
+              data-i18n="admin.saved.btn-save-notepad"
+            >
+              Save
+            </button>
+          </form>
+          <p
+            class="setting-desc action-note"
+            id="notepad-settings-note"
+            role="status"
+            hidden
+          ></p>
         </section>
 
         <section class="admin-pane" id="made" aria-labelledby="made-title">
