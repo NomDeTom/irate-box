@@ -117,8 +117,12 @@ with mock.patch.object(
 import urllib.error
 
 headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(time.time()) + 1800)}
-with mock.patch.object(
-    librarian.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("u", 403, "no", headers, None)
+# The address check resolves its host: answered here too, as sim_books.py does, so no live DNS can fail it.
+with (
+    mock.patch.object(
+        librarian.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("u", 403, "no", headers, None)
+    ),
+    mock.patch.object(librarian, "RESOLVE", lambda host, *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))]),
 ):
     try:
         librarian._open("https://api.github.com/repos/a/b/releases")
