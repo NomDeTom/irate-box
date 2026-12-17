@@ -347,34 +347,41 @@ check(
     and "music.caddy*" in caddy,
 )
 
-# The notepad and the paste bin: a page and the text it writes, both behind one switch.
+# The notepad and its paste bin: one page, one switch (Notepad's).
 check(
-    "the shared pages can be switched like the other apps",
-    {"notepad", "pastebin"} <= set(access.ROUTED) and access.ROUTED["notepad"][0] == "public",
+    "the shared page can be switched like the other apps, one switch for Notepad and its paste bin",
+    "notepad" in access.ROUTED and access.ROUTED["notepad"][0] == "public" and "pastebin" not in access.ROUTED,
 )
 shared = access.clean({"notepad": "users", "pastebin": "off"})
 sconf = access.nginx_conf(shared)
 check(
-    "  nginx: the page and its text are off or behind the hub's session check",
-    'set $irate_box_off_pastebin "1";' in sconf
+    "  nginx: the page and its text are behind the hub's session check; the old pastebin switch is dropped",
+    "pastebin" not in shared
     and "set $irate_box_auth_notepad off;" in sconf
+    and "$irate_box_off_pastebin" not in sconf
     and "auth_request /_irate_user;" in access.nginx_gates(shared)["gate-notepad.conf"],
 )
 nginx = (Path(__file__).resolve().parents[1] / "config" / "irate-box.nginx").read_text()
 check(
-    "  nginx template: /notepad.html and /api/v2/notepad/ read that switch",
+    "  nginx template: /notepad.html, /pastebin.html and both APIs read Notepad's switch",
     "location = /notepad.html {" in nginx
+    and "location = /pastebin.html {" in nginx
     and "location ^~ /api/v2/notepad/ {" in nginx
-    and "$irate_box_off_pastebin" in nginx
-    and "include @ACCESS@.d/gate-notepad.conf*;" in nginx,
+    and "location ^~ /api/v2/pastebin/ {" in nginx
+    and "$irate_box_off_pastebin" not in nginx
+    and "$irate_box_auth_pastebin" not in nginx
+    and nginx.count("include @ACCESS@.d/gate-notepad.conf*;") == 4,
 )
 caddy = (Path(__file__).resolve().parents[1] / "config" / "Caddyfile").read_text()
 check(
-    "  Caddy template: the same pages import the switch",
+    "  Caddy template: the same pages import Notepad's switch",
     "handle /notepad.html {" in caddy
+    and "handle /pastebin.html {" in caddy
     and "handle /api/v2/notepad/* {" in caddy
+    and "handle /api/v2/pastebin/* {" in caddy
     and "notepad.caddy*" in caddy
-    and "pastebin.caddy*" in caddy,
+    and "pastebin.caddy*" not in caddy
+    and caddy.count("notepad.caddy*") == 4,
 )
 
 # A local add-on in users mode: no per-id location exists

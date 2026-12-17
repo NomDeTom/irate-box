@@ -501,6 +501,14 @@ def locked_apps(signed_in=False):
     } | set(ADMIN_TWINS)
 
 
+def shown_tile(m):
+    """The tile as the owner's Notepad/Paste bin choice presents it, for the one merged app."""
+    tile = m.get("tile")
+    if tile and m["id"] == "notepad" and settings_snapshot()["notepad_tile"] == "pastebin":
+        return {**tile, "icon": "📋", "name": "Paste bin", "href": "/notepad.html#paste"}
+    return tile
+
+
 def render_tiles(
     row="apps",
     hidden=frozenset(),
@@ -531,7 +539,7 @@ def render_tiles(
         pos = {i: n for n, i in enumerate(st["order"])}
         ms = sorted(ms, key=lambda m: pos.get(m["id"], len(pos)))
     for m in ms:
-        tile = m.get("tile")
+        tile = shown_tile(m)
         if not tile or tile.get("row", "apps") != row or m["id"] in hidden or m["id"] in folder_hidden:
             continue
         size = (st or {}).get("size", {}).get(m["id"])
@@ -926,11 +934,12 @@ def tiles_state():
 
 def app_tiles():
     """The apps row's tiles, in the manifests' order: [(id, name, icon)]."""
-    return [
-        (m["id"], m["tile"].get("name", m["id"]), m["tile"].get("icon", ""))
-        for m in MANIFESTS
-        if m.get("tile") and m["tile"].get("row", "apps") == "apps" and not m["tile"].get("widget")
-    ]
+    out = []
+    for m in MANIFESTS:
+        tile = shown_tile(m) or {}
+        if tile and tile.get("row", "apps") == "apps" and not tile.get("widget"):
+            out.append((m["id"], tile.get("name", m["id"]), tile.get("icon", "")))
+    return out
 
 
 def tiles_snapshot():
@@ -1329,6 +1338,10 @@ DEFAULT_SETTINGS = {
     # the budget evicts it).
     "drop_max_total_mb": max(1, store.DROP_MAX_TOTAL >> 20),
     "drop_ttl_hours": int(store.DROP_TTL // 3600),
+    # The paste bin: how long a paste lives (powered-on hours), and which mode the one
+    # Notepad tile opens in.
+    "paste_ttl_hours": 24,
+    "notepad_tile": "notepad",
     # The setup steps on /admin (Welcome) until the owner says they are done with them.
     "setup_done": False,
     # An event box starts each day empty: clear the shoutbox / board when the box boots
@@ -1441,6 +1454,7 @@ DEFAULT_SETTINGS = {
 POSTERS = ("guests", "users", "off")
 WIDTHS = (45, 60, 80, 90, 100)
 EMOJI_SETS = ("13.1", "15.0", "16.0")
+NOTEPAD_TILES = ("notepad", "pastebin")
 TEXT_LIMITS = {
     "hub_title": 40,
     "hub_subtitle": 120,
@@ -1599,6 +1613,10 @@ def valid_setting(key, value):
         return value in accounts.RULES
     if key == "report_hide_min":
         return type(value) is int and 1 <= value <= 10
+    if key == "paste_ttl_hours":
+        return type(value) is int and 1 <= value <= 72
+    if key == "notepad_tile":
+        return value in NOTEPAD_TILES
     if key == "storage_share":
         return value in store.SHARES
     if key == "report_threshold":
@@ -1633,6 +1651,7 @@ def apply_settings(data):
     store.SAVE_TTL = data["store_save_ttl_hours"] * 3600
     store.DROP_MAX_TOTAL = max(1, data["drop_max_total_mb"]) << 20
     store.DROP_TTL = data["drop_ttl_hours"] * 3600
+    store.PASTE_TTL = data["paste_ttl_hours"] * 3600
 
 
 def load_settings():
@@ -7338,6 +7357,18 @@ class Handler(BaseHTTPRequestHandler):
                 why = setup_blocked()
                 if why:
                     self.send_json(409, refused.say(why))
+                    return
+            for key in ("paste_ttl_hours", "notepad_tile"):
+                if key in payload and not valid_setting(key, payload.get(key)):
+                    self.send_json(
+                        400,
+                        refused.say(
+                            M(
+                                "settings.value.invalid",
+                                "Invalid setting value. Enter a value within the allowed range.",
+                            )
+                        ),
+                    )
                     return
             with _settings_lock:
                 was_counting = _settings.get("visitor_counts")

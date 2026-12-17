@@ -57,7 +57,6 @@ ROUTED = {
     "themes": ("public", False),
     "appstore": ("public", False),
     "notepad": ("public", False),
-    "pastebin": ("public", False),
     "music": ("public", False),
 }
 REALM = "Irate-Box"
@@ -103,6 +102,9 @@ def clean(data):
             if "irc" not in data and old in MODES and (old != "users" or users_allowed("irc")):
                 out["irc"] = old
             out.pop("inspircd", None)
+    # The paste bin is part of Notepad now: one switch, Notepad's, and an old pastebin
+    # choice is not left behind as if it were a local add-on.
+    out.pop("pastebin", None)
     return out
 
 
