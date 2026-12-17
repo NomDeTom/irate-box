@@ -600,7 +600,7 @@ summary + .view-switch {
 .qr-card {
   cursor: default;
 }
-/* The Firmware Factory's tile (hub.js): two cells wide, its downloads a short list that scrolls. */
+/* The Firmware Factory's tile (hub.js): two cells wide, its downloads and releases one line each. */
 .factory-card {
   cursor: default;
   grid-column: span 2;
@@ -641,6 +641,14 @@ summary + .view-switch {
 .factory-build a,
 .factory-release a {
   margin-right: 0.35rem;
+}
+/* One line each, cut with an ellipsis: the tile says there are builds and releases; the flasher lists them. */
+.factory-build,
+.factory-release {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 .qr-card:hover {
   transform: none;
