@@ -1547,6 +1547,243 @@ finally:
     U.netinv.active, U.netinv.ifupdown_ifaces, U.netinv.networkd_ifaces = _real_active, _real_ifup, _real_netd
     U.SYS_NET = _real_net
 
+# 10b. Locking to the strongest access point while the link is down (lyra-tft, 2026-12-17).
+from datetime import datetime as _dt
+
+_PIN_J = (Path(REPO) / "tests/fixtures/uplink-pin-lyra-tft-2026-12-17/journal.txt").read_text().splitlines()
+
+
+def _pin_ts(line):
+    return _dt.fromisoformat(line.split(None, 1)[0]).timestamp()
+
+
+_T_WRONG = next(_pin_ts(ln) for ln in _PIN_J if "reason=WRONG_KEY" in ln)
+_T_CONN = max(_pin_ts(ln) for ln in _PIN_J if "reason=CONN_FAILED" in ln)
+
+
+def _scan_rows(*rows):
+    return "\n".join(f"{b.replace(':', chr(92) + ':')}:SKYTB1H1:{sig}" for b, sig in rows)
+
+
+_pin_state = {}
+_pin_calls = []
+_real_shutil_which = U.shutil.which
+
+
+def _pin_run(*cmd, timeout=60):
+    _pin_calls.append(cmd)
+    if cmd[0] == "journalctl":
+        since = max([float(c.split("@", 1)[1]) for c in cmd if c.startswith("--since=@")] or [0])
+        return 0, "\n".join(ln for ln in _PIN_J if _pin_ts(ln) >= since)
+    if cmd[0] != "nmcli":
+        return 0, ""
+    joined = " ".join(cmd)
+    if "GENERAL.CONNECTION" in cmd:
+        active = _pin_state.get("active")
+        return 0, f"GENERAL.CONNECTION:{active['name']}" if active else "GENERAL.CONNECTION:--"
+    if "connection.interface-name" in joined:
+        target = cmd[-1]
+        for prof in _pin_state.get("saved", ()):
+            if target in (prof.get("uuid"), prof.get("name")):
+                return 0, f"{prof['uuid']}\n{prof.get('iface', '')}\n{prof['ssid']}"
+        return 0, ""
+    if "connection.uuid,802-11-wireless.ssid" in joined:
+        active = _pin_state.get("active")
+        return (0, f"{active['uuid']}\n{active['ssid']}") if active else (0, "")
+    if "UUID,TYPE" in cmd or ("-f" in cmd and "UUID,TYPE" in cmd):
+        return 0, "\n".join(f"{prof['uuid']}:802-11-wireless" for prof in _pin_state.get("saved", ()))
+    if "wifi" in cmd and "rescan" in cmd:
+        return 0, ""
+    if "wifi" in cmd and "list" in cmd:
+        return 0, _pin_state.get("scan", "")
+    if ("con" in cmd and "up" in cmd) or ("dev" in cmd and "connect" in cmd):
+        return 0, "Connection successfully activated"
+    return 0, ""
+
+
+def _pin_netrun(*cmd, timeout=15):
+    _pin_calls.append(cmd)
+    if cmd[:2] == ("iw", "dev"):
+        return _pin_state.get("iw", (127, "iw not found"))
+    return 0, ""
+
+
+def _pin_reset(**state):
+    _pin_calls.clear()
+    _pin_state.clear()
+    _pin_state.update({"active": None, "saved": [], "scan": "", "iw": (127, "iw not found")})
+    _pin_state.update(state)
+
+
+def _pin_call(actor, since=None, gap=0, now=None):
+    try:
+        return actor.pin(since=since, gap=gap, now=now)
+    except TypeError:
+        return actor.pin()
+
+
+def _pin_actor(profile=None):
+    actor = U.Actor("wlan0", "networkmanager")
+    actor.profile = profile
+    return actor
+
+
+_pin_real_run, _pin_real_netrun = U.run, U.netinv.run
+try:
+    U.run, U.netinv.run = _pin_run, _pin_netrun
+    U.shutil.which = lambda name: None if name == "iw" else _real_shutil_which(name)
+
+    _pin_fails = U.pin_failures("wlan0", "SKYTB1H1", _PIN_J) if hasattr(U, "pin_failures") else {}
+    check(
+        "pin failures from the real lyra-tft journal: WRONG_KEY on ...15:d9 and CONN_FAILED on ...15:e1, not the good AP",
+        set(_pin_fails) == {"50:0f:f5:ad:15:d9", "50:0f:f5:ad:15:e1"}
+        and abs(_pin_fails.get("50:0f:f5:ad:15:d9", 0) - _T_WRONG) < 1
+        and abs(_pin_fails.get("50:0f:f5:ad:15:e1", 0) - _T_CONN) < 1,
+        _pin_fails,
+    )
+
+    _pin_reset(scan=_scan_rows(("04:95:E6:72:B6:D1", 89)))
+    said = _pin_call(
+        _pin_actor({"uuid": "uuid-home", "name": "netplan-wlan0-SKYTB1H1", "ssid": "SKYTB1H1"}), None, 0, _T_WRONG
+    )
+    check(
+        "pin while down: uses the profile's SSID and nmcli scan and locks, with no iw installed",
+        said == "locked to 04:95:E6:72:B6:D1"
+        and any(c[:4] == ("nmcli", "-w", "45", "con") and "ap" in c and "04:95:E6:72:B6:D1" in c for c in _pin_calls)
+        and not any(c[0] == "iw" for c in _pin_calls),
+        (said, _pin_calls),
+    )
+
+    _pin_reset(
+        saved=[{"uuid": "uuid-home", "name": "netplan-wlan0-SKYTB1H1", "ssid": "SKYTB1H1", "iface": "wlan0"}],
+        scan=_scan_rows(("04:95:E6:72:B6:D1", 89)),
+    )
+    said = _pin_call(_pin_actor(), None, 0, _T_WRONG)
+    check(
+        "  no remembered profile: uses the one saved WiFi profile",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+
+    _pin_reset(
+        active={"uuid": "uuid-home", "name": "netplan-wlan0-SKYTB1H1", "ssid": "SKYTB1H1"},
+        scan=_scan_rows(("04:95:E6:72:B6:D1", 89)),
+    )
+    said = _pin_call(_pin_actor(), None, 0, _T_WRONG)
+    check(
+        "  up with no remembered profile: reads the current SSID from NetworkManager's active connection",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:D9", 99), ("50:0F:F5:AD:15:E1", 95), ("04:95:E6:72:B6:D1", 80)))
+    actor = _pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"})
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 10)
+    check(
+        "pin holds back a wrong-key or CONN_FAILED BSSID for the reconnect gap and picks the strongest other AP",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+    _pin_calls.clear()
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 600)
+    check(
+        "  after the gap the held BSSID is retried",
+        said == "locked to 50:0F:F5:AD:15:D9",
+        (said, _pin_calls),
+    )
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:E1", 99), ("04:95:E6:72:B6:D1", 80)))
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 10)
+    check(
+        "  CONN_FAILED alone holds its BSSID back too",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:D9", 99)))
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 10)
+    check(
+        "  the only AP for the SSID is used even while held",
+        said == "locked to 50:0F:F5:AD:15:D9",
+        (said, _pin_calls),
+    )
+
+    _pin_reset()
+    said = _pin_call(_pin_actor(), _T_WRONG - 30, 300, _T_WRONG + 10)
+    check(
+        "pin with no profile or AP falls back to the plain reconnect and says so",
+        "could not lock" in said
+        and "plain reconnect" in said
+        and "nothing to lock" not in said
+        and any(c[0] == "nmcli" and "connect" in c for c in _pin_calls),
+        (said, _pin_calls),
+    )
+    _pin_reset()
+    said = _pin_call(_pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"}), _T_WRONG - 30, 300, _T_WRONG + 10)
+    check(
+        "  a cached scan with no AP: rescans once, then falls back to the plain reconnect with the profile",
+        "could not lock" in said
+        and "no access point for SKYTB1H1" in said
+        and "plain reconnect" in said
+        and any(c[:2] == ("nmcli", "dev") and "rescan" in c for c in _pin_calls)
+        and any(c[:4] == ("nmcli", "-w", "45", "con") and "ap" not in c and "uuid-home" in c for c in _pin_calls),
+        (said, _pin_calls),
+    )
+
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:D9", 99), ("50:0F:F5:AD:15:E1", 95), ("04:95:E6:72:B6:D1", 80)))
+    w = U.Watch(
+        U.effective(
+            U.validate(
+                {
+                    "pace": "steady",
+                    "reach": "reboot",
+                    "guests": "protect",
+                    "sensitivity": 3,
+                    "steps_off": {"wlan0": ["restart"]},
+                }
+            ),
+            "wlan0",
+        )
+    )
+    obs = {"link": False, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9, "cause": "join"}
+    acts = []
+    for t in range(1797477000, 1797477490, 60):
+        acts += [(t, x) for x in w.tick(t, obs)]
+    check(
+        "ladder 03:10: cause join, first reconnect plain, then the locked reconnect",
+        [x for _, x in acts] == ["reconnect", "pin"],
+        acts,
+    )
+    said = _pin_call(
+        _pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"}), w.outage["since"], w.outage["gap"], 1797477480
+    )
+    check(
+        "  and the locked reconnect locks to the working AP instead of doing nothing",
+        said == "locked to 04:95:E6:72:B6:D1" and any("ap" in c and "04:95:E6:72:B6:D1" in c for c in _pin_calls),
+        (said, _pin_calls),
+    )
+
+    w = U.Watch(U.effective(C("standard", 3)))
+    acts = []
+    for t in range(0, 240, 60):
+        acts += [(t, x) for x in w.tick(t, obs)]
+    before = list(acts)
+    not_done = getattr(w, "not_done", None)
+    if not_done:
+        not_done(180, "reconnect")
+        retry_at = w.outage["next_reconnect"]
+        after = []
+        for t in (190, 479, 480):
+            after += [(t, x) for x in w.tick(t, obs)]
+    else:
+        retry_at, after = None, []
+    check(
+        "a reconnect that does nothing is not counted as tried: it waits for its next scheduled repeat",
+        before == [(180, "reconnect")] and retry_at == 480 and [t for t, _ in after] == [480],
+        (before, retry_at, after),
+    )
+finally:
+    U.run, U.netinv.run = _pin_real_run, _pin_real_netrun
+    U.shutil.which = _real_shutil_which
+
 # A radio reset by the ladder filed as crash watch files a failure, with the kernel's last lines.
 from irate_box.root import crashwatch as CW
 

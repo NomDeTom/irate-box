@@ -98,6 +98,7 @@ import sys
 import threading
 import time
 from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 
 from irate_box import notify
@@ -1207,7 +1208,7 @@ class Watch:
             self.log(
                 now,
                 "repair",
-                f"Reconnect{', locked to the strongest access point' if act == 'pin' else ''}: the radio's driver"
+                f"Reconnect{', trying the strongest access point' if act == 'pin' else ''}: the radio's driver"
                 f" reset it itself, and the link is still down ({human(now - o['since'])} down).",
                 "reconnect",
                 "auto",
@@ -1307,6 +1308,7 @@ class Watch:
             if s in eff["steps"]
             and eff["steps"][s] <= t
             and s not in o["done"]
+            and not (s == "reconnect" and o.get("reconnect_not_tried"))
             and not self._passed(s)
             and s in allowed
         ]
@@ -1336,14 +1338,14 @@ class Watch:
             self.log(
                 now,
                 "repair",
-                f"{self.labels[step].capitalize()}{', locked to the strongest access point' if act == 'pin' else ''}"
+                f"{self.labels[step].capitalize()}{', trying the strongest access point' if act == 'pin' else ''}"
                 f" ({human(now - o['since'])} {'flapping' if o.get('flapping') else 'down'}).",
                 step,
                 "auto",
             )
             return [act]
         if (
-            "reconnect" in o["done"]
+            ("reconnect" in o["done"] or o.get("reconnect_not_tried"))
             and eff["repeat"]
             and "reconnect" in can
             and o["next_reconnect"]
@@ -1352,11 +1354,14 @@ class Watch:
         ):
             o["gap"] = min(o["gap"] * eff["backoff"], eff["max_repeat"])
             o["next_reconnect"] = now + o["gap"]
+            if "reconnect" not in o["done"]:
+                o["done"].append("reconnect")
+            o.pop("reconnect_not_tried", None)
             act = self._reconnect_as(o, can)
             self.log(
                 now,
                 "repair",
-                f"Reconnect again{', locked to the strongest access point' if act == 'pin' else ''}"
+                f"Reconnect again{', trying the strongest access point' if act == 'pin' else ''}"
                 f" ({human(now - o['since'])} {'flapping' if o.get('flapping') else 'down'}; next in {human(o['gap'])}).",
                 "reconnect",
                 "auto",
@@ -1377,6 +1382,19 @@ class Watch:
             return "pin"
         o["repeats"] = o.get("repeats", 0) + 1
         return "reconnect"
+
+    def not_done(self, now, step):
+        """A step asked for but the actor did nothing: not counted as tried in this outage, and not shown as
+        tried when it ends. Its next scheduled repeat stays as it was."""
+        o = self.outage
+        if not o:
+            return
+        if step in o["done"]:
+            o["done"].remove(step)
+        if step in o.get("skipped", ()):
+            o["skipped"].remove(step)
+        if step == "reconnect" and o.get("next_reconnect"):
+            o["reconnect_not_tried"] = True
 
     def hold_taken(self, at, step, why):
         """A step decided at `at` but held as it was about to be taken: said once in the outage, not counted as
@@ -1470,6 +1488,7 @@ class Watch:
             for s in STEPS
             if s in eff["steps"]
             and s not in o["done"]
+            and not (s == "reconnect" and o.get("reconnect_not_tried"))
             and s in self.can
             and not self._passed(s)
             and s not in skip
@@ -1915,6 +1934,113 @@ def nm_connection(iface):
 # --- acting ----------------------------------------------------------------------------------
 
 
+_NOTHING_DONE = (
+    "not connected to a known network: nothing to lock",
+    "no way to reconnect here",
+    "no network service to restart here",
+)
+
+
+def _nothing_done(result):
+    return isinstance(result, str) and result.strip() in _NOTHING_DONE
+
+
+def saved_wifi_profile(iface):
+    """The one saved WiFi profile for iface, or the only WiFi profile: its {uuid, ssid}, or None when
+    there are several and none is bound to the interface."""
+    code, out = run("nmcli", "-t", "-f", "UUID,TYPE", "con", "show")
+    if code != 0:
+        return None
+    found = []
+    for line in out.splitlines():
+        uuid, _, kind = line.partition(":")
+        if kind != "802-11-wireless" or not uuid:
+            continue
+        c, vals = run(
+            "nmcli",
+            "-t",
+            "-g",
+            "connection.uuid,connection.interface-name,802-11-wireless.ssid",
+            "con",
+            "show",
+            "uuid",
+            uuid,
+        )
+        if c != 0:
+            continue
+        parts = (vals.splitlines() + ["", "", ""])[:3]
+        uid, bound, ssid = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if ssid:
+            found.append({"uuid": uid or uuid, "name": "", "ssid": ssid, "iface": bound})
+    bound = [p for p in found if p.get("iface") == iface]
+    if len(bound) == 1:
+        return bound[0]
+    if len(found) == 1:
+        return found[0]
+    return None
+
+
+_BSSID_PAT = r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})"
+_ASSOC_PATTERNS = (
+    re.compile(r"Trying to associate with " + _BSSID_PAT),
+    re.compile(r"\bAssociated with " + _BSSID_PAT),
+    re.compile(r"CTRL-EVENT-DISCONNECTED bssid=" + _BSSID_PAT),
+    re.compile(r"BSSID " + _BSSID_PAT + r" ignore list"),
+)
+_PIN_FAIL_RE = re.compile(r'CTRL-EVENT-SSID-TEMP-DISABLED\b.*?\bssid="([^"]*)".*?\breason=(WRONG_KEY|CONN_FAILED)\b')
+
+
+def _journal_time(token):
+    try:
+        when = datetime.fromisoformat(token)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.timestamp()
+
+
+def pin_failures(iface, ssid, lines):
+    """wpa_supplicant journal lines -> {bssid: latest time it failed with WRONG_KEY or CONN_FAILED}.
+    The TEMP-DISABLED line names the SSID and reason but not the BSSID: that is the interface's
+    nearest preceding association, disconnect or ignore-list line."""
+    last, failed = None, {}
+    for line in lines:
+        m = re.search(r"wpa_supplicant\[\d+\]:\s+" + re.escape(iface) + r":\s+(.*)$", line)
+        if not m:
+            continue
+        msg = m.group(1)
+        for pat in _ASSOC_PATTERNS:
+            bm = pat.search(msg)
+            if bm:
+                last = bm.group(1).lower()
+                break
+        fm = _PIN_FAIL_RE.search(msg)
+        if fm and last and (not ssid or fm.group(1) == ssid):
+            when = _journal_time(line.split(None, 1)[0])
+            if when is not None and when > failed.get(last, float("-inf")):
+                failed[last] = when
+    return failed
+
+
+def recent_pin_failures(iface, ssid, since, timeout=20):
+    if not since:
+        return {}
+    code, out = run(
+        "journalctl",
+        f"--since=@{int(since)}",
+        "--no-pager",
+        "-o",
+        "short-iso",
+        "-t",
+        "wpa_supplicant",
+        timeout=timeout,
+    )
+    if code != 0:
+        return {}
+    return pin_failures(iface, ssid, out.splitlines())
+
+
 def reboot_box(kind, run=None, popen=None):
     """The reboot step's two ways. Hardware (the default) syncs what matters and resets at once through SysRq B,
     so a stuck device cannot hold an orderly shutdown; soft runs the system's own reboot, which the hardware
@@ -2017,23 +2143,63 @@ class Actor:
     def _reboot(self):
         return reboot_box(self.reboot_kind)
 
-    def pin(self):
+    def _lock_failed(self, why):
+        said = self._reconnect()
+        if said.strip() == "no way to reconnect here":
+            return said
+        return f"could not lock to an access point ({why}); plain reconnect: {said or 'done'}"
+
+    def pin(self, since=None, gap=0, now=None):
         if self.dry:
             return "(dry run: would lock to the strongest access point)"
         i = self.iface
-        link = netinv.parse_link(netinv.run("iw", "dev", i, "link")[1])
-        ssid = link.get("ssid")
-        if not ssid or not self.profile:
-            return "not connected to a known network: nothing to lock"
-        code, out = run("nmcli", "-t", "-f", "BSSID,SSID,SIGNAL", "dev", "wifi", "list", "ifname", i, "--rescan", "no")
-        rows = [r for r in netinv.nm_fields(out) if len(r) >= 3 and r[1] == ssid and r[2].isdigit()]
+        now = time.time() if now is None else now
+        active = nm_connection(i)
+        if active and active.get("ssid"):
+            self.profile = active
+        profile = (active if active and active.get("ssid") else None) or self.profile
+        if not profile or not profile.get("ssid"):
+            saved = saved_wifi_profile(i)
+            if saved:
+                profile = saved
+                if not self.profile:
+                    self.profile = saved
+        ssid = (profile or {}).get("ssid") or ""
+        if not ssid and shutil.which("iw"):
+            link = netinv.parse_link(netinv.run("iw", "dev", i, "link")[1])
+            ssid = link.get("ssid") or ""
+        if not profile or not profile.get("uuid") or not ssid:
+            why = "not connected to a known network" if not profile else "no SSID for the saved profile"
+            return self._lock_failed(why)
+
+        def scan(rescan):
+            code, out = run(
+                "nmcli", "-t", "-f", "BSSID,SSID,SIGNAL", "dev", "wifi", "list", "ifname", i, "--rescan", rescan
+            )
+            if code != 0:
+                return []
+            return [
+                {"bssid": r[0], "key": r[0].lower(), "signal": int(r[2])}
+                for r in netinv.nm_fields(out)
+                if len(r) >= 3 and r[1] == ssid and r[2].isdigit()
+            ]
+
+        rows = scan("auto")
         if not rows:
-            return f"no access point for {ssid} in the last scan"
-        bssid = max(rows, key=lambda r: int(r[2]))[0]
-        # For this connection only: the profile is not changed, and the next reconnect is free again.
-        code, out = run(
-            "nmcli", "-w", "45", "con", "up", "uuid", self.profile["uuid"], "ifname", i, "ap", bssid, timeout=60
+            run("nmcli", "dev", "wifi", "rescan", "ifname", i, timeout=20)
+            rows = scan("no")
+        if not rows:
+            return self._lock_failed(f"no access point for {ssid} in the last scan")
+        failed = recent_pin_failures(i, ssid, since) if since else {}
+        hold = gap or 0
+        ordered = sorted(rows, key=lambda r: -r["signal"])
+        choice = next(
+            (r for r in ordered if not (hold > 0 and r["key"] in failed and now - failed[r["key"]] < hold)),
+            ordered[0],
         )
+        bssid = choice["bssid"]
+        # For this connection only: the profile is not changed, and the next reconnect is free again.
+        code, out = run("nmcli", "-w", "45", "con", "up", "uuid", profile["uuid"], "ifname", i, "ap", bssid, timeout=60)
         return f"locked to {bssid}" + ("" if code == 0 else f": {out}")
 
 
@@ -2848,9 +3014,13 @@ class Link:
         for step in actions:
             notify.watchdog()  # a step can take minutes; the watchdog round is between steps, not per loop
             if step == "pin":
-                result = self.actor.pin()
+                o = w.outage or {}
+                result = self.actor.pin(since=o.get("since"), gap=o.get("gap") or w.eff.get("repeat") or 0, now=now)
                 if "locked to" in result:
                     self.pinned = {"bssid": result.split()[2].rstrip(":"), "at": now}
+                elif "could not lock" in result or "plain reconnect" in result or _nothing_done(result):
+                    self.pinned = None
+                acted_step = "reconnect"
             else:
                 # Read again now: the look that decided this can be seconds old, and a driver that resets its own
                 # device says so only when it starts. Taken on top of that reset, the step would stop NetworkManager
@@ -2868,9 +3038,12 @@ class Link:
                 if step == "radio":
                     self.reset_at = time.time()
                     self.reset_mine, self.reset_learned = self.kind == "wifi", False
+                acted_step = step
             notify.watchdog()
             if result:
                 w.log(time.time(), "result", str(result)[:300])
+            if _nothing_done(result):
+                w.not_done(now, acted_step)
 
 
 def _no_links_status(now, chosen, links_info, events, reboots, dry, said):
