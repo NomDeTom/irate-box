@@ -2969,6 +2969,7 @@ function renderStore(data) {
   }
   const pastes = Number(data.pastes) || 0;
   const madePastes = document.getElementById("made-pastes");
+  // TODO(i18n): the live-paste count set from script needs catalogue IDs for its forms.
   if (madePastes) {
     madePastes.textContent = pastes ? `${pastes} live paste${pastes === 1 ? "" : "s"}.` : "No live pastes.";
   }
@@ -3152,25 +3153,29 @@ notepadSec = AW.form(notepadForm, {
       notepad_tile: c.notepad_tile,
       paste_ttl_hours: Number(c.paste_ttl_hours),
     });
+    // TODO(i18n): this save confirmation set from script needs a catalogue ID.
     return "Saved. The tile and the new paste retention apply from now on.";
   },
 });
 const pasteClearButton = document.getElementById("paste-clear-btn");
 pasteClearButton.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  // TODO(i18n): the clear confirmation and its button label set from script need catalogue IDs.
   if (
     !await AW.confirmHere(
       "Delete every paste? This cannot be undone. Links to existing pastes stop working. Notepad is not changed.",
-      { anchor: event.currentTarget, label: "Clear all pastes" },
+      { anchor: button, label: "Clear all pastes" },
     )
   )
     return;
-  const button = event.currentTarget;
   AW.setBusy(button, true);
   try {
     const reply = await postJSON("/admin/pastebin/clear", {});
     const removed = Number(reply.removed) || 0;
+    // TODO(i18n): the removed-count message set from script needs catalogue IDs and plural rules.
     say(`Removed ${removed} paste${removed === 1 ? "" : "s"}.`, true, noteEl("made-pastes-note"));
     const madePastes = document.getElementById("made-pastes");
+    // TODO(i18n): this no-pastes message set from script needs the same catalogue ID as the count above.
     if (madePastes) madePastes.textContent = "No live pastes.";
     loadStore();
   } catch (err) {

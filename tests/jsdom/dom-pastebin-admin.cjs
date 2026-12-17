@@ -18,6 +18,8 @@ const w = dom.window, d = w.document;
 const settings = { notepad_tile: 'notepad', paste_ttl_hours: 24 };
 const posts = [];
 let removed = 2;
+let holdClear = false;
+let releaseClear = null;
 w.fetch = async (url, opts = {}) => {
   const u = String(url), method = opts.method || 'GET';
   if (method === 'POST') {
@@ -26,7 +28,11 @@ w.fetch = async (url, opts = {}) => {
     if (u === '/admin/pastebin/clear') {
       const n = removed;
       removed = 0;
-      return new Response(JSON.stringify({ removed: n }), { status: 200 });
+      const response = () => new Response(JSON.stringify({ removed: n }), { status: 200 });
+      if (holdClear) {
+        return new Promise((resolve) => { releaseClear = () => resolve(response()); });
+      }
+      return response();
     }
     return new Response('{}', { status: 200 });
   }
@@ -81,15 +87,22 @@ const t = (n) => n.textContent.replace(/\s+/g, ' ').trim();
   [...ask.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click();
   await wait();
   check('  Cancel sends nothing', !posts.some((p) => p.url === '/admin/pastebin/clear'));
+  holdClear = true;
   clear.click();
   await wait();
   const ask2 = d.querySelector('.aw-ask');
   [...ask2.querySelectorAll('button')].find((b) => b.textContent === 'Clear all pastes').click();
+  await wait();
+  check('  the Clear all pastes button is busy while the request is in flight',
+    clear.classList.contains('is-busy') && clear.getAttribute('aria-busy') === 'true',
+    { cls: clear.className, busy: clear.getAttribute('aria-busy'), release: !!releaseClear });
+  releaseClear();
+  holdClear = false;
   await wait(60);
   const note = d.getElementById('made-pastes-note');
   check('  Confirm posts the clear action and says how many were removed',
     posts.some((p) => p.url === '/admin/pastebin/clear') && /Removed 2 pastes/.test(t(note)) && !note.hidden
-    && /No live pastes/.test(t(d.getElementById('made-pastes'))),
+    && /No live pastes/.test(t(d.getElementById('made-pastes'))) && !clear.classList.contains('is-busy'),
     { posts, note: t(note), hidden: note.hidden, count: t(d.getElementById('made-pastes')) });
   console.log(`failures: ${fails}`);
   process.exit(fails ? 1 : 0);
