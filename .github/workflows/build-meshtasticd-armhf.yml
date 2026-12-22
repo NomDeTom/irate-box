@@ -1,5 +1,8 @@
 name: build-meshtasticd-armhf
 
+# Build vehicle only, not to be merged. meshtasticd native-tft from the meshtastic/firmware#12309
+# branch, for the Lyra (armhf) and a Raspberry Pi (arm64).
+
 on:
   workflow_dispatch:
   push:
@@ -13,14 +16,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: armhf, platform: linux/arm/v7 }
+          - { arch: arm64, platform: linux/arm64 }
     steps:
-      - uses: actions/checkout@v4
-
       - uses: docker/setup-qemu-action@v3
 
-      - name: Build native-tft in armhf Debian trixie
+      - name: Build native-tft in Debian trixie
         run: |
-          docker run --rm --platform linux/arm/v7 \
+          docker run --rm --platform ${{ matrix.platform }} \
             -v "$GITHUB_WORKSPACE":/work -w /work \
             debian:trixie bash -euc '
               apt-get update
@@ -36,8 +43,10 @@ jobs:
                 libbsd-dev libudev-dev
               pip3 install --break-system-packages platformio
 
-              git clone --depth 1 https://github.com/meshtastic/firmware.git firmware
+              git init -q firmware
               cd firmware
+              git fetch -q --depth 1 https://github.com/NomDeTom/MeshtasticFirmware.git 27ebab523b88656a5ba7f7825784d2f51c795a37
+              git checkout -q FETCH_HEAD
               echo "firmware commit: $(git rev-parse HEAD)" | tee ../firmware-commit.txt
 
               python3 - <<"PY"
@@ -54,46 +63,12 @@ jobs:
           open(p, "w").write(s2)
           PY
 
-              python3 - <<"PY"
-          p = "variants/native/portduino/platformio.ini"
-          s = open(p).read()
-          old = "${device-ui_base.lib_deps}"
-          new = "${device-ui_base.lib_deps}\n  lovyan03/LovyanGFX@1.2.28"
-          if old not in s:
-              raise SystemExit("native-tft lib_deps anchor not found")
-          open(p, "w").write(s.replace(old, new, 1))
-          PY
-
-              python3 - <<"PY"
-          p = "src/graphics/tftSetup.cpp"
-          s = open(p).read()
-          anchor = "#include \"configuration.h\""
-          if s.count(anchor) != 1:
-              raise SystemExit("SPI include anchor is not unique")
-          if "#include <SPI.h>" not in s:
-              s = s.replace(anchor, anchor + "\n#include <SPI.h>", 1)
-          open(p, "w").write(s)
-          PY
-
-              python3 - <<"PY"
-          p = "src/graphics/tftSetup.cpp"
-          s = open(p).read()
-          anchor = """    if (portduino_config.displayPanel != no_screen) {
-        DisplayDriverConfig displayConfig;"""
-          if s.count(anchor) != 1:
-              raise SystemExit("SPI.begin anchor is not unique or missing")
-          insert = """    if (portduino_config.displayPanel != no_screen) {
-        SPI.begin(portduino_config.display_spi_dev.c_str(), portduino_config.displayBusFrequency);
-        DisplayDriverConfig displayConfig;"""
-          open(p, "w").write(s.replace(anchor, insert, 1))
-          PY
-
               pio run -e native-tft -j 1
             '
 
       - uses: actions/upload-artifact@v4
         with:
-          name: meshtasticd-armhf
+          name: meshtasticd-${{ matrix.arch }}
           path: |
             firmware/.pio/build/native-tft/meshtasticd
             firmware-commit.txt
