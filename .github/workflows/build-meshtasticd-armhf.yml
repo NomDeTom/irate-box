@@ -1,0 +1,75 @@
+name: build-meshtasticd-armhf
+
+# Build vehicle only, not to be merged. meshtasticd native-tft from the meshtastic/firmware#12309
+# branch, for the Lyra (armhf) and a Raspberry Pi (arm64).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - build/meshtasticd-armhf
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: armhf, platform: linux/arm/v7 }
+          - { arch: arm64, platform: linux/arm64 }
+    steps:
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Build native-tft in Debian trixie
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} \
+            -v "$GITHUB_WORKSPACE":/work -w /work \
+            debian:trixie bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential ca-certificates git python3 python3-pip python3-venv \
+                pkg-config cmake lsb-release tar gzip openssl \
+                python3-protobuf python3-grpcio \
+                libgpiod-dev libyaml-cpp-dev libjsoncpp-dev libbluetooth-dev \
+                libsdbus-c++-dev libusb-1.0-0-dev libi2c-dev libuv1-dev \
+                libssl-dev libulfius-dev liborcania-dev libavahi-client-dev \
+                libx11-dev libinput-dev libxkbcommon-dev libxkbcommon-x11-dev \
+                libsqlite3-dev libsdl2-dev libcurl4-gnutls-dev libnotify-dev \
+                libbsd-dev libudev-dev
+              pip3 install --break-system-packages platformio
+
+              git init -q firmware
+              cd firmware
+              git fetch -q --depth 1 https://github.com/NomDeTom/MeshtasticFirmware.git 27ebab523b88656a5ba7f7825784d2f51c795a37
+              git checkout -q FETCH_HEAD
+              echo "firmware commit: $(git rev-parse HEAD)" | tee ../firmware-commit.txt
+
+              python3 - <<"PY"
+          import re
+          p = "src/graphics/tftSetup.cpp"
+          s = open(p).read()
+          s2 = re.sub(
+              r"portduino_config\.displayPanel == ili9486\s*\|\|\s*portduino_config\.displayPanel == ili9488",
+              "portduino_config.displayPanel == ili9486",
+              s,
+          )
+          if s2 == s:
+              raise SystemExit("dlen patch did not apply")
+          open(p, "w").write(s2)
+          PY
+
+              pio run -e native-tft -j 1
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshtasticd-${{ matrix.arch }}
+          path: |
+            firmware/.pio/build/native-tft/meshtasticd
+            firmware-commit.txt
+          if-no-files-found: error
