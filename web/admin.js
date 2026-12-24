@@ -7448,7 +7448,7 @@ function upRebase(chosen) {
 // What is chosen on the page (each as radio cards), before Save: two dials, pace and reach, guests,
 // a wedged driver, and the sensitivity, a number of missed checks within the pace's window.
 const upPick = {
-  pace: "gentle",
+  pace: "steady",
   reach: "reboot",
   guests: "protect",
   on_wedge: "ladder",
