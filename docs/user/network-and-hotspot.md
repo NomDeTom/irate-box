@@ -19,7 +19,7 @@ A watchdog checks the router every minute or two. If the link fails, the watchdo
 
 These settings control the watchdog:
 
-- **Recovery timing (Pace)**: how soon the watchdog acts.
+- **Recovery timing (Pace)**: how soon the watchdog acts after the connection drops. **Steady** is the default.
 - **Maximum recovery action (Reach)**: the last step that the watchdog can do.
 - **Sensitivity**: the number of missed checks that start recovery.
 - **Guests on the hotspot**: whether the box protects the guests from a restart.

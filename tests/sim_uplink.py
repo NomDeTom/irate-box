@@ -58,11 +58,11 @@ def outage(e, sens, dur, link=False, guests=0, busy=None, uptime=1e9, can=NO_PIN
     return acts, w
 
 
-# 1. On the ladder after `sensitivity` misses (3 here, every 5 s: at 10 s); then each step at its pace's time.
+# 1. On the ladder after `sensitivity` misses (3 here, every 5 s: at 10 s); each step at its pace's time from the drop.
 a, w = outage("patient", 3, 3600)
 check(
-    "sensitivity 3: on the ladder at the third miss; gentle's reconnect 5 min after (10 + 300 s)",
-    a[0] == (310, "reconnect"),
+    "sensitivity 3: on the ladder at the third miss; gentle's reconnect 5 min after the drop, not after the misses",
+    a[0] == (300, "reconnect"),
     a[:3],
 )
 check("reach reconnect: only reconnects", {x for _, x in a} == {"reconnect"}, a)
@@ -70,37 +70,91 @@ gaps = [a[i + 1][0] - a[i][0] for i in range(len(a) - 1)]
 check("gentle: reconnects back off 900→1800→…", gaps[:2] == [900, 1800], gaps)
 a, w = outage("gentle/reboot", 3, 8000)
 check(
-    "gentle pace, reach reboot (the defaults): restart at +30 min, radio +60, reboot +120 from going on the ladder",
-    [x for x in a if x[1] != "reconnect"] == [(1810, "restart"), (3610, "radio"), (7210, "reboot")],
+    "gentle pace, reach reboot: restart 30 min after the drop, radio 60, reboot 120",
+    [x for x in a if x[1] != "reconnect"] == [(1800, "restart"), (3600, "radio"), (7200, "reboot")],
     [x for x in a if x[1] != "reconnect"],
 )
 check(
-    "the defaults are the gentlest pace, the highest reach and 3 missed checks",
-    U.DEFAULT["pace"] == "gentle"
+    "the defaults are the steady pace and retry, the highest reach and 3 missed checks",
+    U.DEFAULT["pace"] == "steady"
+    and U.DEFAULT["retry"] == "steady"
     and U.DEFAULT["reach"] == "reboot"
     and U.DEFAULT["sensitivity"] == 3
     and U.load_settings()["reach"] == "reboot",
 )
 a, w = outage("standard", 3, 3600)
-check("steady pace: reconnect at 10+60, restart at 10+600", a[0] == (70, "reconnect") and (610, "restart") in a, a)
+check(
+    "steady pace: reconnect a minute after the drop, restart at 10",
+    a[0] == (60, "reconnect") and (600, "restart") in a,
+    a,
+)
 check("reach restart: no radio/reboot", not ({"radio", "reboot"} & {x for _, x in a}), a)
 a, w = outage("persistent", 3, 3600)
 check(
     "brisk: reconnect at once, restart at +5 min, radio +15",
-    a[0] == (10, "reconnect") and (310, "restart") in a and (910, "radio") in a,
+    a[0] == (10, "reconnect") and (300, "restart") in a and (900, "radio") in a,
     a,
 )
 a, w = outage("stubborn", 3, 7200)
-check("urgent: reboot at +30 min", (1810, "reboot") in a, [x for x in a if x[1] != "reconnect"])
+check(
+    "urgent: reboot at +30 min",
+    (1800, "reboot") in a,
+    [x for x in a if x[1] != "reconnect"],
+)
 
 # 2. Sensitivity: the number of misses, within the pace's window.
 a, w = outage("standard", 1, 600, link=True, step=30)
 check("sensitivity 1: the first missed check puts it on the ladder", a[0] == (60, "reconnect"), a[:2])
 a, w = outage("standard", 5, 1200, link=True, step=60)
 check(
-    "sensitivity 5, a check a minute: on the ladder at the fifth miss (4 min), the reconnect a minute later",
-    a[0] == (300, "reconnect"),
+    "sensitivity 5, a check a minute: on the ladder at the fifth miss (4 min), the reconnect at once, as its minute is over",
+    a[0] == (240, "reconnect"),
     a[:2],
+)
+
+
+# The steps' times count from when the link dropped, however long the misses take to add up.
+def dropped(e, sens, looks, over=None):
+    """looks: [(t, link, drops)]; returns what is done, when."""
+    w = U.Watch(U.effective(C(e, sens, over)))
+    return [(t, x) for t, up, d in looks for x in w.tick(t, {"link": up, "drops": d, "can": NO_PIN, "uptime": 1e9})], w
+
+
+late = [(1000 + t, False, [990] if t == 0 else []) for t in range(0, 1200, 10)]
+a, w = dropped("standard", 3, late)
+check(
+    "counted from the drop, not the first failed check after it",
+    a[0] == (1050, "reconnect") and (1590, "restart") in a,
+    a,
+)
+a, w = dropped("standard", 3, [(1000, False, [700, 995]), *late[1:]])
+check(
+    "  an earlier drop that had come back is not where it counts from",
+    a[0] == (1060, "reconnect"),
+    a,
+)
+# NetworkManager joins and is dropped again a few times before it gives up: each a drop, none seen up by a check.
+a, w = dropped("standard", 3, [(1000, False, []), (1010, False, [1000, 1004, 1008]), *late[2:]])
+check(
+    "  short joins between two failed checks don't start it afresh",
+    a[0] == (1060, "reconnect"),
+    a,
+)
+a, w = dropped(
+    "standard",
+    3,
+    [
+        (1000, False, []),
+        (1010, True, []),
+        *[(1020 + t, False, []) for t in range(0, 300, 10)],
+    ],
+)
+check("  a check that finds it up does", a[0] == (1080, "reconnect"), a)
+a, w = dropped("standard", 15, [(t, False, []) for t in range(0, 1200, 60)], over={"window": 1800})
+check(
+    "a high sensitivity uses up the restart's time (14 min): the reconnect still comes first, the restart a check later",
+    a[:2] == [(840, "reconnect"), (900, "restart")],
+    a,
 )
 w = U.Watch(U.effective(C("standard", 3)))
 for t, ok in [(0, False), (60, False), (120, True)]:
@@ -210,7 +264,11 @@ check(
 
 # 5. Overrides
 a, w = outage("persistent", 3, 3600, over={"steps": {"restart": 120, "radio": 300}, "repeat": 0})
-check("custom: restart 120, radio 300, no repeats", a == [(10, "reconnect"), (130, "restart"), (310, "radio")], a)
+check(
+    "custom: restart 120, radio 300, no repeats",
+    a == [(10, "reconnect"), (120, "restart"), (300, "radio")],
+    a,
+)
 a, w = outage("standard", 3, 3600, over={"steps": {"radio": 300}})
 check("custom: a step's time set beyond the reach stays beyond it", "radio" not in {x for _, x in a}, a)
 a, w = outage("stubborn", 3, 7200, over={"steps": {"reboot": None}})
@@ -256,11 +314,11 @@ def night(e="standard", sens=3, over=None, step=30, hours=5):
 
 a, w = night()
 # Was a reconnect at 1.0, 4.5 and 12.0 min (the ladder starting afresh each outage; the third wedged the
-# firmware). Now: on the ladder at the third missed check (1 min), one reconnect, nothing on the quick
+# firmware). Now: on the ladder at the third missed check (1 min), one reconnect then, nothing on the quick
 # relapse, the restart when its time from the episode's start comes.
 check(
-    "night: one reconnect in the episode (on the second outage: the first was back before its minute), then the restart when due",
-    a[:2] == [(270, "reconnect"), (720, "restart")] and [x for _, x in a].count("reconnect") == 1,
+    "night: one reconnect in the episode (a minute into the first outage), then the restart when due",
+    a[:2] == [(60, "reconnect"), (720, "restart")] and [x for _, x in a].count("reconnect") == 1,
     a[:5],
 )
 check(
@@ -292,9 +350,9 @@ check(
 )
 a, w = night("gentle/reboot")
 check(
-    "night with the defaults (gentle, reach reboot, 3 misses): the two short outages back before gentle's 5 minutes, one reconnect"
-    " at 12 min, the restart skipped (NM gone), the radio reset at 61 min, a reboot at 121 if that fails: not 5 hours stalled",
-    a == [(720, "reconnect"), (3660, "radio"), (7260, "reboot")]
+    "night with the gentle pace (reach reboot, 3 misses): the two short outages back before gentle's 5 minutes, one reconnect"
+    " at 12 min, the restart skipped (NM gone), the radio reset at 60 min, a reboot at 120 if that fails: not 5 hours stalled",
+    a == [(720, "reconnect"), (3600, "radio"), (7200, "reboot")]
     and any(e["text"] == "Cannot restart the network service here; skipped." for e in w.events),
     a,
 )
@@ -411,7 +469,7 @@ check(
 a1, _ = outage("standard", 3, 3600)
 check(
     "episode: a single outage is as it was (reconnect, back-off, restart at +10 min)",
-    (610, "restart") in a1 and a1[0] == (70, "reconnect"),
+    (600, "restart") in a1 and a1[0] == (60, "reconnect"),
     a1[:3],
 )
 a, w = flap(reach="persistent", n=30, every=60)
@@ -482,7 +540,7 @@ check(
 a, w = wedged_night("persistent", "ladder")
 check(
     "on_wedge ladder (the default): the ladder as set, the evidence said once",
-    (360, "restart") in a and (960, "radio") in a and sum(e["kind"] == "wedged" for e in w.events) == 1,
+    (300, "restart") in a and (900, "radio") in a and sum(e["kind"] == "wedged" for e in w.events) == 1,
     a,
 )
 a, w = wedged_night("standard", "radio")
@@ -677,11 +735,11 @@ check(
 a, w = shared(2, False)
 check(
     "  a hotspot on a radio of its own: the restart goes ahead (the radio reset is held)",
-    (320, "restart") in a and "radio" not in [x for _, x in a],
+    (300, "restart") in a and "radio" not in [x for _, x in a],
     a,
 )
 a, w = shared(0, True)
-check("  no guests: the restart goes ahead", (320, "restart") in a, a)
+check("  no guests: the restart goes ahead", (300, "restart") in a, a)
 a, w = shared(2, True, ignore=True)
 check("  guests ignored by the owner: everything goes ahead", {"restart", "radio"} <= {x for _, x in a}, a)
 v = U.validate(
@@ -1907,7 +1965,7 @@ try:
     after = [t for t, x in acts if x == "reconnect" and t >= 5000]
     check(
         "  joining failing for over an hour, the gap grown to an hour: no step during the driver's 90 s",
-        before == [320, 1220, 3620] and not any(5000 <= t < 5090 for t, _ in acts),
+        before == [300, 1200, 3600] and not any(5000 <= t < 5090 for t, _ in acts),
         acts,
     )
     check(

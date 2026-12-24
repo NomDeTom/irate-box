@@ -298,7 +298,7 @@ a, w = replug()
 check(
     "a cable back after an hour, no link: a reconnect at once, the adapter reset 3 min later, the rest from the re-plug",
     a[:2] == [(0, "reconnect"), (180, "radio")]
-    and [x for x in a if x[1] not in ("reconnect", "radio")] == [(1800, "restart"), (7200, "reboot")],
+    and [x for x in a if x[1] not in ("reconnect", "radio")] == [(600, "restart"), (3600, "reboot")],
     a,
 )
 check("  said why", any("the cable is back" in e["text"] for e in w.events if e["kind"] == "repair"))
