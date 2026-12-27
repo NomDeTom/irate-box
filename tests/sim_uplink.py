@@ -1960,6 +1960,59 @@ try:
         and stayed["drops"] == [2110.0],
         (moved.get("roams"), moved.get("drops"), stayed.get("roams"), stayed.get("drops")),
     )
+    # A drop made by the watchdog's own step is not a miss: lyra-bench, 2026-12-26, where each locked reconnect
+    # dropped the link for 2 to 5 s on the same access point, and so let through a restart and then a radio reset.
+    U._own_steps.clear()
+    U._own_steps["wlan0"] = (2170.0, 2177.0)
+    bw.next = [(2174.0, 2176.8)]
+    ours = roamer.look(2180, chosen, bw)
+    bw.next = [(2230.0, 2232.0)]
+    later = roamer.look(2240, chosen, bw)
+    bw.next, U._own_steps["wlan0"] = [(2290.0, 2292.0)], (2170.0, 2177.0)
+    U._own_steps["*"] = (2288.0, 2289.0)
+    restarted = roamer.look(2300, chosen, bw)
+    U._own_steps["*"], U._own_steps["eth0"] = (0.0, 0.0), (2349.0, 2351.0)
+    bw.next = [(2350.0, 2352.0)]
+    other = roamer.look(2360, chosen, bw)
+    U._own_steps.clear()
+    check(
+        "  a drop during the watchdog's own step, or a restart for any link: not a miss; one after it, or during a step on another link: a miss",
+        (ours["drops"], later["drops"], restarted["drops"], other["drops"]) == ([], [2230.0], [], [2350.0]),
+        (ours["drops"], later["drops"], restarted["drops"], other["drops"]),
+    )
+
+    class Steps:
+        def do(self, step):
+            return ""
+
+        def pin(self):
+            return "locked to aa:00:00:00:00:02"
+
+        def remember(self):
+            pass
+
+    roamer.actor, roamer.up, roamer.answers = Steps(), True, None
+    roamer.act(2400, ["pin"], dict)
+    one_link = set(U._own_steps)
+    roamer.act(2400, ["restart"], dict)
+    check(
+        "  each step taken is noted: a reconnect for its link, a restart of the network service for every link",
+        one_link == {"wlan0"} and set(U._own_steps) == {"wlan0", "*"},
+        (one_link, U._own_steps),
+    )
+    U._own_steps.clear()
+    # What holds back a reboot meant for another link: lyra-tft, 2026-12-26, rebooted for its spare radio when the
+    # working link dropped for one second.
+    U.link_up = lambda i: True
+    roamer.look(3000, chosen, bw)
+    U.link_up = lambda i: False
+    roamer.look(3060, chosen, bw)
+    check(
+        "  a link that worked a minute ago still holds back a reboot for another link; after five minutes down it does not",
+        not roamer.healthy() and roamer.worked_lately(3060) and not roamer.worked_lately(3301),
+        (roamer.healthy(), roamer.well_at),
+    )
+    check("  a link never seen working holds back nothing", not U.Link("wlan0", chosen, dry=True).worked_lately(10))
 finally:
     (
         U.SYS_NET,

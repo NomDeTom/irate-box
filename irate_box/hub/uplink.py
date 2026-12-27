@@ -296,6 +296,9 @@ CAUSE_WORDS = {
 # How often a reconnect is tried again, at most (the gap grows by `backoff` up to this): fruitless tries
 # cost power on a box that runs on a battery.
 RETRY = {"eager": 600, "steady": 3600, "sparing": 21600}
+WORKED_LATELY = (
+    300  # seconds a link still counts as working after a check it passed, for the steps that reach every link
+)
 HOTSPOT_RETRY = 300  # seconds between starts of a hotspot found down with the link up (one that won't start isn't retried every check)
 _hotspot_tried = [0.0]  # when the last such start was tried (one for the box: several links share it)
 FOLLOW_STEADY = 20  # seconds the link holds a new channel before a hotspot that follows it moves there
@@ -2226,6 +2229,15 @@ class Ladder:
             jsonlog.rewrite(self.path, self.rows)
 
 
+_own_steps = {}  # iface, or "*" for every link: (start, end) of the last step this watchdog took there
+
+
+def own_drop(iface, lost, blip):
+    """Whether a drop at `lost` came from this watchdog's own step on the link: while it ran, or within `blip` after."""
+    spans = (_own_steps.get(k) for k in (iface, "*"))
+    return any(s and s[0] <= lost <= s[1] + blip for s in spans)
+
+
 def sort_drops(pairs, eff, same_network):
     """The drops a take() gave, as (misses, roams): a drop back within `blip` seconds on the same network is a
     roam; with ignore_roams it is not a miss; otherwise every drop is one."""
@@ -2640,6 +2652,7 @@ class Link:
         self.pinned = None
         self.roams = Roams()
         self.roamed_at = None  # its last roam: a following hotspot moves once the link has held the new channel
+        self.well_at = None  # when it last worked
         self.obs, self.up, self.gw, self.answers, self.roam_rows = {}, False, None, None, []
 
     def driver(self):
@@ -2710,7 +2723,11 @@ class Link:
         answers = gateway_answers(i, gw) if gw else (None if not up else i in GATEWAYLESS)
         link = netinv.parse_link(netinv.run("iw", "dev", i, "link")[1]) if up and wifi_here else {}
         same = bool(link.get("ssid")) and link.get("ssid") == (self.roams.last or {}).get("ssid", link.get("ssid"))
-        drops, blips = sort_drops(watcher.take(i, now, w.eff.get("blip", 20)), w.eff, same)
+        blip = w.eff.get("blip", 20)
+        drops, blips = sort_drops(watcher.take(i, now, blip), w.eff, same)
+        # A drop this watchdog's own reconnect, restart or reset made says nothing about the link: counted, each repair
+        # would bring on the next, heavier one. A link that does not come back fails its checks, which do count.
+        drops = [t for t in drops if not own_drop(i, t, blip)]
         # A roam for the watchdog's hold: a short drop that came back on another access point of the network. Back
         # on the same one, it may be the access point or the driver dropping the link, which heavier steps can mend.
         was_bssid = (self.roams.last or {}).get("bssid")
@@ -2724,7 +2741,7 @@ class Link:
             "link": up,
             "gateway": answers,
             "drops": drops,
-            "roams": [d[0] for d in blips] if moved else [],
+            "roams": [d[0] for d in blips if d[0] in drops] if moved else [],
             "guests": guests(),
             "busy": busy(),
             "uptime": uptime(),
@@ -2774,7 +2791,14 @@ class Link:
             if said:
                 w.log(now, "info", f"Roaming: {said} (NetworkManager had set them again).")
         self.obs, self.up, self.gw, self.answers = obs, up, gw, answers
+        if self.healthy():
+            self.well_at = now
         return obs
+
+    def worked_lately(self, now):
+        """Healthy now or within WORKED_LATELY: what holds back the steps that reach every link. A drop of a
+        second on the working link must not let through a reboot waiting for a spare one."""
+        return self.healthy() or self.well_at is not None and now - self.well_at < WORKED_LATELY
 
     def healthy(self):
         # A link with no gateway of its own works when it is up: it counts as working while another is down.
@@ -2847,6 +2871,7 @@ class Link:
                     actions = []
         for step in actions:
             notify.watchdog()  # a step can take minutes; the watchdog round is between steps, not per loop
+            began = time.time()
             if step == "pin":
                 result = self.actor.pin()
                 if "locked to" in result:
@@ -2869,6 +2894,8 @@ class Link:
                     self.reset_at = time.time()
                     self.reset_mine, self.reset_learned = self.kind == "wifi", False
             notify.watchdog()
+            # A restart of the network service drops every link, the other steps this one.
+            _own_steps["*" if step == "restart" else self.iface] = (began, time.time())
             if result:
                 w.log(time.time(), "result", str(result)[:300])
 
@@ -3063,7 +3090,7 @@ def serve(dry=False):
             lk.look(now, chosen, watcher)
             notify.watchdog()
         # What else works now: the links a whole-box step would cut off (box_steps).
-        works = {i for i, lk in links.items() if lk.healthy()}
+        works = {i for i, lk in links.items() if lk.worked_lately(now)}
         works |= {
             i for i in cands if i not in links and inv.get(i, {}).get("up") and (i in GATEWAYLESS or gateway_of(i))
         }
