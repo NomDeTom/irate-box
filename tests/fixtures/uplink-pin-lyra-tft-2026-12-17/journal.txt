@@ -1,0 +1,189 @@
+2026-12-17T03:10:04+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-DISCONNECTED bssid=04:95:e6:72:b6:d1 reason=3
+2026-12-17T03:10:04+00:00 lyra-tft wpa_supplicant[666]: BSSID 04:95:e6:72:b6:d1 ignore list count incremented to 2, ignoring for 10 seconds
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.3838] device (wlan0): supplicant interface state: completed -> disconnected
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.3987] device (p2p-dev-wlan0): supplicant management interface state: completed -> disconnected
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4153] device (wlan0): ip:dhcp4: restarting
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4220] dhcp4 (wlan0): canceled DHCP transaction
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4221] dhcp4 (wlan0): activation: beginning transaction (timeout in 45 seconds)
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4223] dhcp4 (wlan0): state changed no lease
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4227] dhcp4 (wlan0): activation: beginning transaction (timeout in 45 seconds)
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4322] device (wlan0): ip:dhcp6: restarting
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4325] dhcp6 (wlan0): canceled DHCP transaction
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4327] dhcp6 (wlan0): activation: beginning transaction (timeout in 45 seconds)
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4328] dhcp6 (wlan0): state changed no lease
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4332] dhcp6 (wlan0): activation: beginning transaction (timeout in 45 seconds)
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4354] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:10:04+00:00 lyra-tft NetworkManager[960]: <info>  [1797477004.4356] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477019.4842] device (wlan0): link timed out.
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.4845] device (wlan0): state change: activated -> failed (reason 'ssid-not-found', managed-type: 'full')
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477019.5107] device (wlan0): Activation: failed for connection 'netplan-wlan0-SKYTB1H1'
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.5382] manager: NetworkManager state is now CONNECTED_LOCAL
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.5485] dhcp4 (wlan0): state changed no lease
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.6190] device (wlan0): state change: failed -> disconnected (reason 'none', managed-type: 'full')
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.6442] dhcp4 (wlan0): canceled DHCP transaction
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.6444] dhcp4 (wlan0): state changed no lease
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.6454] dhcp6 (wlan0): canceled DHCP transaction
+2026-12-17T03:10:19+00:00 lyra-tft NetworkManager[960]: <info>  [1797477019.6456] dhcp6 (wlan0): state changed no lease
+2026-12-17T03:10:22+00:00 lyra-tft NetworkManager[960]: <info>  [1797477022.6153] device (wlan0): supplicant interface state: scanning -> inactive
+2026-12-17T03:10:22+00:00 lyra-tft NetworkManager[960]: <info>  [1797477022.6157] device (p2p-dev-wlan0): supplicant management interface state: scanning -> inactive
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5220] policy: auto-activating connection 'netplan-wlan0-SKYTB1H1' (0c3bb1fa-0f6a-3707-8c8d-4e23598253db)
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5344] device (wlan0): Activation: starting connection 'netplan-wlan0-SKYTB1H1' (0c3bb1fa-0f6a-3707-8c8d-4e23598253db)
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5356] device (wlan0): state change: disconnected -> prepare (reason 'none', managed-type: 'full')
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5389] manager: NetworkManager state is now CONNECTING
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5433] device (wlan0): state change: prepare -> config (reason 'none', managed-type: 'full')
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5528] device (wlan0): Activation: (wifi) access point 'netplan-wlan0-SKYTB1H1' has security, but secrets are required.
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5530] device (wlan0): state change: config -> need-auth (reason 'none', managed-type: 'full')
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5770] device (wlan0): state change: need-auth -> prepare (reason 'none', managed-type: 'full')
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5803] device (wlan0): state change: prepare -> config (reason 'none', managed-type: 'full')
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5843] device (wlan0): Activation: (wifi) connection 'netplan-wlan0-SKYTB1H1' has security, and secrets exist.  No new secrets needed.
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5859] Config: added 'ssid' value 'SKYTB1H1'
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5861] Config: added 'scan_ssid' value '1'
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5862] Config: added 'bgscan' value 'simple:30:-65:300'
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5864] Config: added 'key_mgmt' value 'WPA-PSK WPA-PSK-SHA256 FT-PSK'
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.5866] Config: added 'psk' value '<hidden>'
+2026-12-17T03:10:25+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 50:0f:f5:ad:15:e1 (SSID='SKYTB1H1' freq=2437 MHz)
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.6815] device (wlan0): supplicant interface state: inactive -> associating
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.6818] device (p2p-dev-wlan0): supplicant management interface state: inactive -> associating
+2026-12-17T03:10:25+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=18
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.8619] device (wlan0): supplicant interface state: associating -> disconnected
+2026-12-17T03:10:25+00:00 lyra-tft NetworkManager[960]: <info>  [1797477025.8621] device (p2p-dev-wlan0): supplicant management interface state: associating -> disconnected
+2026-12-17T03:10:26+00:00 lyra-tft NetworkManager[960]: <info>  [1797477026.3612] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:10:26+00:00 lyra-tft NetworkManager[960]: <info>  [1797477026.3615] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:10:27+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 04:95:e6:72:b6:d1 (SSID='SKYTB1H1' freq=2412 MHz)
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.4261] device (wlan0): supplicant interface state: scanning -> associating
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.4292] device (p2p-dev-wlan0): supplicant management interface state: scanning -> associating
+2026-12-17T03:10:27+00:00 lyra-tft wpa_supplicant[666]: wlan0: Associated with 04:95:e6:72:b6:d1
+2026-12-17T03:10:27+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SUBNET-STATUS-UPDATE status=0
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.4844] device (wlan0): supplicant interface state: associating -> 4way_handshake
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.4846] device (p2p-dev-wlan0): supplicant management interface state: associating -> 4way_handshake
+2026-12-17T03:10:27+00:00 lyra-tft wpa_supplicant[666]: wlan0: WPA: Key negotiation completed with 04:95:e6:72:b6:d1 [PTK=CCMP GTK=CCMP]
+2026-12-17T03:10:27+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-CONNECTED - Connection to 04:95:e6:72:b6:d1 completed [id=0 id_str=]
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.5020] device (wlan0): supplicant interface state: 4way_handshake -> completed
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.5022] device (wlan0): Activation: (wifi) Stage 2 of 5 (Device Configure) successful. Connected to wireless network "SKYTB1H1"
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.5024] device (p2p-dev-wlan0): supplicant management interface state: 4way_handshake -> completed
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.5037] device (wlan0): state change: config -> ip-config (reason 'none', managed-type: 'full')
+2026-12-17T03:10:27+00:00 lyra-tft NetworkManager[960]: <info>  [1797477027.5134] dhcp4 (wlan0): activation: beginning transaction (timeout in 45 seconds)
+2026-12-17T03:10:30+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-DISCONNECTED bssid=04:95:e6:72:b6:d1 reason=1
+2026-12-17T03:10:30+00:00 lyra-tft wpa_supplicant[666]: BSSID 04:95:e6:72:b6:d1 ignore list count incremented to 2, ignoring for 10 seconds
+2026-12-17T03:10:30+00:00 lyra-tft NetworkManager[960]: <info>  [1797477030.5445] device (wlan0): supplicant interface state: completed -> disconnected
+2026-12-17T03:10:30+00:00 lyra-tft NetworkManager[960]: <info>  [1797477030.5448] device (p2p-dev-wlan0): supplicant management interface state: completed -> disconnected
+2026-12-17T03:10:30+00:00 lyra-tft NetworkManager[960]: <info>  [1797477030.6365] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:10:30+00:00 lyra-tft NetworkManager[960]: <info>  [1797477030.6369] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:10:30+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 50:0f:f5:ad:15:d9 (SSID='SKYTB1H1' freq=2462 MHz)
+2026-12-17T03:10:30+00:00 lyra-tft NetworkManager[960]: <info>  [1797477030.7918] device (wlan0): supplicant interface state: scanning -> associating
+2026-12-17T03:10:30+00:00 lyra-tft NetworkManager[960]: <info>  [1797477030.7920] device (p2p-dev-wlan0): supplicant management interface state: scanning -> associating
+2026-12-17T03:10:31+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=1
+2026-12-17T03:10:31+00:00 lyra-tft NetworkManager[960]: <info>  [1797477031.0217] device (wlan0): supplicant interface state: associating -> disconnected
+2026-12-17T03:10:31+00:00 lyra-tft NetworkManager[960]: <info>  [1797477031.0219] device (p2p-dev-wlan0): supplicant management interface state: associating -> disconnected
+2026-12-17T03:10:31+00:00 lyra-tft NetworkManager[960]: <info>  [1797477031.5308] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:10:31+00:00 lyra-tft NetworkManager[960]: <info>  [1797477031.5321] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:10:32+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 50:0f:f5:ad:15:e1 (SSID='SKYTB1H1' freq=2437 MHz)
+2026-12-17T03:10:32+00:00 lyra-tft NetworkManager[960]: <info>  [1797477032.5496] device (wlan0): supplicant interface state: scanning -> associating
+2026-12-17T03:10:32+00:00 lyra-tft NetworkManager[960]: <info>  [1797477032.5498] device (p2p-dev-wlan0): supplicant management interface state: scanning -> associating
+2026-12-17T03:10:32+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=1
+2026-12-17T03:10:32+00:00 lyra-tft wpa_supplicant[666]: BSSID 50:0f:f5:ad:15:e1 ignore list count incremented to 2, ignoring for 10 seconds
+2026-12-17T03:10:32+00:00 lyra-tft NetworkManager[960]: <info>  [1797477032.9941] device (wlan0): supplicant interface state: associating -> disconnected
+2026-12-17T03:10:32+00:00 lyra-tft NetworkManager[960]: <info>  [1797477032.9944] device (p2p-dev-wlan0): supplicant management interface state: associating -> disconnected
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.7157] agent-manager: agent[6f0ebe4cb5c18f76,:1.4326/nmcli-connect/0]: agent registered
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.7260] device (wlan0): state change: ip-config -> deactivating (reason 'new-activation', managed-type: 'full')
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.7294] manager: NetworkManager state is now CONNECTED_LOCAL
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.7432] device (wlan0): disconnecting for new activation request.
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.7452] audit: op="connection-activate" uuid="0c3bb1fa-0f6a-3707-8c8d-4e23598253db" name="netplan-wlan0-SKYTB1H1" pid=3066 uid=0 result="success"
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477033.9362] device (wlan0): Deactivation failed: GDBus.Error:fi.w1.wpa_supplicant1.NotConnected: This interface is not connected
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.9367] device (wlan0): state change: deactivating -> disconnected (reason 'new-activation', managed-type: 'full')
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.9675] dhcp4 (wlan0): canceled DHCP transaction
+2026-12-17T03:10:33+00:00 lyra-tft NetworkManager[960]: <info>  [1797477033.9676] dhcp4 (wlan0): state changed no lease
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0001] device (wlan0): Activation: starting connection 'netplan-wlan0-SKYTB1H1' (0c3bb1fa-0f6a-3707-8c8d-4e23598253db)
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0114] device (wlan0): state change: disconnected -> prepare (reason 'none', managed-type: 'full')
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0161] manager: NetworkManager state is now CONNECTING
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0208] device (wlan0): state change: prepare -> config (reason 'none', managed-type: 'full')
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0285] device (wlan0): Activation: (wifi) access point 'netplan-wlan0-SKYTB1H1' has security, but secrets are required.
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0320] device (wlan0): state change: config -> need-auth (reason 'none', managed-type: 'full')
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0491] device (wlan0): state change: need-auth -> prepare (reason 'none', managed-type: 'full')
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0537] device (wlan0): state change: prepare -> config (reason 'none', managed-type: 'full')
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0577] device (wlan0): Activation: (wifi) connection 'netplan-wlan0-SKYTB1H1' has security, and secrets exist.  No new secrets needed.
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0596] Config: added 'ssid' value 'SKYTB1H1'
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0614] Config: added 'scan_ssid' value '1'
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0638] Config: added 'bgscan' value 'simple:30:-65:300'
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0657] Config: added 'key_mgmt' value 'WPA-PSK WPA-PSK-SHA256 FT-PSK'
+2026-12-17T03:10:34+00:00 lyra-tft NetworkManager[960]: <info>  [1797477034.0675] Config: added 'psk' value '<hidden>'
+2026-12-17T03:10:35+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 50:0f:f5:ad:15:e1 (SSID='SKYTB1H1' freq=2437 MHz)
+2026-12-17T03:10:35+00:00 lyra-tft NetworkManager[960]: <info>  [1797477035.0488] device (wlan0): supplicant interface state: disconnected -> associating
+2026-12-17T03:10:35+00:00 lyra-tft NetworkManager[960]: <info>  [1797477035.0526] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> associating
+2026-12-17T03:10:35+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=1
+2026-12-17T03:10:35+00:00 lyra-tft wpa_supplicant[666]: BSSID 50:0f:f5:ad:15:e1 ignore list count incremented to 2, ignoring for 10 seconds
+2026-12-17T03:10:35+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="SKYTB1H1" auth_failures=1 duration=10 reason=CONN_FAILED
+2026-12-17T03:10:35+00:00 lyra-tft NetworkManager[960]: <info>  [1797477035.7602] device (wlan0): supplicant interface state: associating -> disconnected
+2026-12-17T03:10:35+00:00 lyra-tft NetworkManager[960]: <info>  [1797477035.7605] device (p2p-dev-wlan0): supplicant management interface state: associating -> disconnected
+2026-12-17T03:10:40+00:00 lyra-tft NetworkManager[960]: <info>  [1797477040.7601] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:10:40+00:00 lyra-tft NetworkManager[960]: <info>  [1797477040.7604] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:10:46+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SSID-REENABLED id=0 ssid="SKYTB1H1"
+2026-12-17T03:10:46+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 50:0f:f5:ad:15:e1 (SSID='SKYTB1H1' freq=2437 MHz)
+2026-12-17T03:10:46+00:00 lyra-tft NetworkManager[960]: <info>  [1797477046.9318] device (wlan0): supplicant interface state: scanning -> associating
+2026-12-17T03:10:46+00:00 lyra-tft NetworkManager[960]: <info>  [1797477046.9321] device (p2p-dev-wlan0): supplicant management interface state: scanning -> associating
+2026-12-17T03:10:47+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=1
+2026-12-17T03:10:47+00:00 lyra-tft wpa_supplicant[666]: BSSID 50:0f:f5:ad:15:e1 ignore list count incremented to 3, ignoring for 60 seconds
+2026-12-17T03:10:47+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="SKYTB1H1" auth_failures=2 duration=20 reason=CONN_FAILED
+2026-12-17T03:10:47+00:00 lyra-tft NetworkManager[960]: <info>  [1797477047.3325] device (wlan0): supplicant interface state: associating -> disconnected
+2026-12-17T03:10:47+00:00 lyra-tft NetworkManager[960]: <info>  [1797477047.3328] device (p2p-dev-wlan0): supplicant management interface state: associating -> disconnected
+2026-12-17T03:10:57+00:00 lyra-tft NetworkManager[960]: <info>  [1797477057.3317] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:10:57+00:00 lyra-tft NetworkManager[960]: <info>  [1797477057.3320] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477059.4849] device (wlan0): Activation: (wifi) association took too long
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.4927] device (wlan0): state change: config -> need-auth (reason 'none', managed-type: 'full')
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477059.6296] device (wlan0): Activation: (wifi) asking for new secrets
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.6733] device (wlan0): state change: need-auth -> prepare (reason 'none', managed-type: 'full')
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.6765] device (wlan0): state change: prepare -> config (reason 'none', managed-type: 'full')
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.7146] device (wlan0): Activation: (wifi) connection 'netplan-wlan0-SKYTB1H1' has security, and secrets exist.  No new secrets needed.
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.7152] Config: added 'ssid' value 'SKYTB1H1'
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.7153] Config: added 'scan_ssid' value '1'
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.7155] Config: added 'bgscan' value 'simple:30:-65:300'
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.7225] Config: added 'key_mgmt' value 'WPA-PSK WPA-PSK-SHA256 FT-PSK'
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.7227] Config: added 'psk' value '<hidden>'
+2026-12-17T03:10:59+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 04:95:e6:72:b6:d1 (SSID='SKYTB1H1' freq=2412 MHz)
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.8757] device (wlan0): supplicant interface state: scanning -> associating
+2026-12-17T03:10:59+00:00 lyra-tft NetworkManager[960]: <info>  [1797477059.8760] device (p2p-dev-wlan0): supplicant management interface state: scanning -> associating
+2026-12-17T03:10:59+00:00 lyra-tft wpa_supplicant[666]: wlan0: Associated with 04:95:e6:72:b6:d1
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SUBNET-STATUS-UPDATE status=0
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0350] device (wlan0): supplicant interface state: associating -> associated
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0353] device (p2p-dev-wlan0): supplicant management interface state: associating -> associated
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0525] device (wlan0): supplicant interface state: associated -> 4way_handshake
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0527] device (p2p-dev-wlan0): supplicant management interface state: associated -> 4way_handshake
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: WPA: Key negotiation completed with 04:95:e6:72:b6:d1 [PTK=CCMP GTK=CCMP]
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-CONNECTED - Connection to 04:95:e6:72:b6:d1 completed [id=0 id_str=]
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0813] device (wlan0): supplicant interface state: 4way_handshake -> completed
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0815] device (wlan0): Activation: (wifi) Stage 2 of 5 (Device Configure) successful. Connected to wireless network "SKYTB1H1"
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0817] device (p2p-dev-wlan0): supplicant management interface state: 4way_handshake -> completed
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.0842] device (wlan0): state change: config -> ip-config (reason 'none', managed-type: 'full')
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.1155] dhcp4 (wlan0): activation: beginning transaction (timeout in 45 seconds)
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-DISCONNECTED bssid=04:95:e6:72:b6:d1 reason=1
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: BSSID 04:95:e6:72:b6:d1 ignore list count incremented to 2, ignoring for 10 seconds
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.1893] device (wlan0): supplicant interface state: completed -> disconnected
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.1895] device (p2p-dev-wlan0): supplicant management interface state: completed -> disconnected
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.2862] device (wlan0): supplicant interface state: disconnected -> scanning
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.2864] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> scanning
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: Trying to associate with 50:0f:f5:ad:15:d9 (SSID='SKYTB1H1' freq=2462 MHz)
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.4633] device (wlan0): supplicant interface state: scanning -> associating
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.4635] device (p2p-dev-wlan0): supplicant management interface state: scanning -> associating
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: Associated with 50:0f:f5:ad:15:d9
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SUBNET-STATUS-UPDATE status=0
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.5356] device (wlan0): supplicant interface state: associating -> associated
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.5358] device (p2p-dev-wlan0): supplicant management interface state: associating -> associated
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.5460] device (wlan0): supplicant interface state: associated -> 4way_handshake
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.5463] device (p2p-dev-wlan0): supplicant management interface state: associated -> 4way_handshake
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-DISCONNECTED bssid=50:0f:f5:ad:15:d9 reason=1
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: WPA: 4-Way Handshake failed - pre-shared key may be incorrect
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: wlan0: CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="SKYTB1H1" auth_failures=1 duration=10 reason=WRONG_KEY
+2026-12-17T03:11:00+00:00 lyra-tft wpa_supplicant[666]: BSSID 50:0f:f5:ad:15:d9 ignore list count incremented to 2, ignoring for 10 seconds
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.6807] device (wlan0): supplicant interface state: 4way_handshake -> disconnected
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.6811] device (wlan0): Activation: (wifi) disconnected during association, asking for new key
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.6818] device (wlan0): state change: ip-config -> need-auth (reason 'supplicant-disconnect', managed-type: 'full')
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.6941] dhcp4 (wlan0): canceled DHCP transaction
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.6942] dhcp4 (wlan0): state changed no lease
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.6990] device (p2p-dev-wlan0): supplicant management interface state: 4way_handshake -> disconnected
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477060.7598] device (wlan0): no secrets: No agents were available for this request.
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.7599] device (wlan0): state change: need-auth -> failed (reason 'no-secrets', managed-type: 'full')
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.7626] manager: NetworkManager state is now CONNECTED_LOCAL
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <warn>  [1797477060.7749] device (wlan0): Activation: failed for connection 'netplan-wlan0-SKYTB1H1'
+2026-12-17T03:11:00+00:00 lyra-tft NetworkManager[960]: <info>  [1797477060.7873] device (wlan0): state change: failed -> disconnected (reason 'none', managed-type: 'full')
+2026-12-17T03:11:01+00:00 lyra-tft NetworkManager[960]: <info>  [1797477061.8852] device (wlan0): supplicant interface state: disconnected -> inactive
+2026-12-17T03:11:01+00:00 lyra-tft NetworkManager[960]: <info>  [1797477061.8854] device (p2p-dev-wlan0): supplicant management interface state: disconnected -> inactive
