@@ -2413,6 +2413,35 @@ w.eff = U.effective(U.validate({"pace": "steady", "reach": "reconnect", "on_wedg
 acts = [x for t in range(220, 640, 20) for x in w.tick(t, lost("radio"))]
 check("  but not one taken by hand meanwhile", acts == [], acts)
 
+
+def wedge(choice):
+    return U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": choice}))
+
+
+for paused, waits in (("in the pause after a save", 330), ("after a step was taken", 0)):
+    w = U.Watch(wedge("radio"))
+    for t in range(0, 200, 20):
+        w.tick(t, lost("radio"))
+    w.eff = wedge("ladder")
+    for t in range(200, 240, 20):
+        w.tick(t, lost("radio", hold_until=waits))
+    w.eff = wedge("radio")
+    acts = [x for t in range(240, 1600, 20) for x in w.tick(t, lost("radio", hold_until=waits))]
+    check(f"  and set to reset at once again, {paused}: only radio resets", set(acts) == {"radio"}, acts)
+
+w = U.Watch(wedge("radio"))
+for t in range(0, 100, 20):
+    w.tick(t, lost("radio"))
+before = {k: list(w.outage[k]) for k in ("done", "skipped", "for_radio")}
+w.by_hand(100, lost("radio"), "restart")
+w.hold_taken(100, "restart", "the driver reset it itself")
+after = {k: list(w.outage[k]) for k in ("done", "skipped", "for_radio")}
+w.eff = wedge("ladder")
+acts = [x for t in range(120, 720, 20) for x in w.tick(t, lost("radio"))]
+check(
+    "  and a restart by hand that was held is still due", before == after and "restart" in acts, (before, after, acts)
+)
+
 together = {"steps": {"reconnect": 10, "restart": 60, "radio": 60}}
 w = U.Watch(U.effective(U.validate({"pace": "steady", "overrides": together})))
 full = lost(None, guests=2)

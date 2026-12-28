@@ -1249,18 +1249,13 @@ class Watch:
 
     def _repair(self, now, obs):
         eff, o = self.eff, self.outage
+        o.pop("hand_was", None)  # that step was taken
         o["broken"] = not obs["link"] or obs.get("gateway") is False
         wedged = obs.get("wedged")
         if wedged and not o.get("wedged"):
             o["wedged"] = wedged
             self.log(now, "wedged", f"The radio's driver looks wedged: {wedged}.")
         cause = self._cause(now, obs)
-        if o.get("for_radio") and not self._radio_first(o):
-            # No longer a failed radio to reset at once (the owner may have changed that setting): the lighter steps
-            # passed over for it, and not taken by hand since, are due again.
-            again = [s for s in o.pop("for_radio") if s in o["skipped"]]
-            o["done"] = [s for s in o["done"] if s not in again]
-            o["skipped"] = [s for s in o["skipped"] if s not in again]
         own = obs.get("driver_reset")
         if own is not None:
             # The driver reset its device itself (its firmware stopped answering): left to it, as a
@@ -1272,6 +1267,15 @@ class Watch:
             return []
         if self._paused(now, obs):
             return []
+        if self._radio_first(o):
+            if "radio" in o["done"]:
+                self._pass_lighter(o)  # also when the owner has just chosen this, or chosen it again
+        elif o.get("for_radio"):
+            # No longer a failed radio to reset at once (the owner may have changed that setting): the lighter steps
+            # passed over for it, and not taken by hand since, are due again.
+            again = o.pop("for_radio")
+            o["done"] = [s for s in o["done"] if s not in again]
+            o["skipped"] = [s for s in o["skipped"] if s not in again]
         can = obs.get("can", set())
         if self._given_up(now, o):
             if not o.get("gave_up"):
@@ -1493,7 +1497,10 @@ class Watch:
         done (so it can come due again), a reboot not counted against the day's, and a radio reset's time put back."""
         o = self.outage
         if o:
-            if step in o["done"] and o.pop("had", None) != step:
+            was = o.get("hand_was")
+            if was and was[0] == step:
+                _step, o["done"], o["skipped"], o["for_radio"] = o.pop("hand_was")
+            elif step in o["done"]:
                 o["done"].remove(step)
             if step == "radio" and "radio_was" in o:
                 o["radio_tried"], o["radio_n"] = o.pop("radio_was")
@@ -1665,10 +1672,11 @@ class Watch:
         if step == "reboot":
             self.reboots.append(now)
         if self.outage:
-            self.outage["had"] = step if step in self.outage["done"] else None  # what hold_taken goes back to
-            if step not in self.outage["done"]:
-                self.outage["done"].append(step)
-            self.outage["for_radio"] = [s for s in self.outage.get("for_radio", ()) if s != step]  # taken after all
+            o = self.outage
+            o["hand_was"] = (step, o["done"], o["skipped"], o.get("for_radio", []))  # what hold_taken goes back to
+            o["done"] = [*o["done"], *([step] if step not in o["done"] else [])]
+            o["skipped"] = [s for s in o["skipped"] if s != step]
+            o["for_radio"] = [s for s in o.get("for_radio", ()) if s != step]
         if self.outage and step == "radio":
             o = self.outage
             self._radio_taken(o, now)
