@@ -1010,7 +1010,8 @@ class Watch:
                 self.first_fail = min([now, *drops])
             # The last drop before the first failed check: an earlier one had come back. A drop can also be told a
             # check late (DropWatcher.take). Brief joins between two failed checks don't start it afresh.
-            began = max(drops) if drops and not obs["link"] else now
+            still = [d for d in drops if d not in obs.get("backs", ())]  # a drop that came back is not this one
+            began = max(still) if still and not obs["link"] else now
             self.down_since = began if self.down_since is None else min(self.down_since, began)
         while self.miss_at and self.miss_at[0] < now - eff["window"]:
             self.miss_at.popleft()
@@ -1417,8 +1418,10 @@ class Watch:
             and not self._passed(s)
             and s in allowed
         ]
-        if o["declared"] == now and "reconnect" in due and "reconnect" in can:
-            due = ["reconnect"]  # a high sensitivity can use up a heavier step's time: the mildest still comes first
+        if "reconnect" in due and "reconnect" in can:
+            due = [
+                "reconnect"
+            ]  # a high sensitivity or a hold can use up a heavier step's time: the mildest still first
         for step in reversed(due):  # the heaviest step that is due, once
             if step not in can:
                 o["done"].append(step)
@@ -1649,8 +1652,8 @@ class Watch:
             and s in allowed
             and (s == "reconnect" or not self.unsteady)
         ]
-        # With several due together, _repair takes them in this order: a reboot for a radio still away, the heaviest of
-        # the ladder's steps, a reset of the radio again, a reconnect again.
+        # With several due together, _repair takes them in this order: a reboot for a radio still away, the ladder's
+        # reconnect, the heaviest of its other steps, a reset of the radio again, a reconnect again.
         rest = [(at, s, 1) for at, s in rest]
         if o["next_reconnect"] and eff["repeat"] and "reconnect" in self.can and not skip:
             rest.append((o["next_reconnect"], "reconnect", 3))
@@ -1671,7 +1674,7 @@ class Watch:
         at = max(now, min(r[0] for r in rest))
         due = [r for r in rest if r[0] <= at]
         due = [r for r in due if not self._held(at, self.seen, r[1])] or due  # a held step lets the others past
-        step = min(due, key=lambda r: (r[2], -STEPS.index(r[1])))[1]
+        step = min(due, key=lambda r: (r[2], r[1] != "reconnect", -STEPS.index(r[1])))[1]
         return {"step": step, "label": self.labels[step], "at": at}
 
     def stall(self, now):
@@ -3074,7 +3077,8 @@ class Link:
         link = netinv.parse_link(netinv.run("iw", "dev", i, "link")[1]) if up and wifi_here else {}
         same = bool(link.get("ssid")) and link.get("ssid") == (self.roams.last or {}).get("ssid", link.get("ssid"))
         blip = w.eff.get("blip", 20)
-        drops, blips = sort_drops(watcher.take(i, now, blip), w.eff, same)
+        pairs = watcher.take(i, now, blip)
+        drops, blips = sort_drops(pairs, w.eff, same)
         # A drop this watchdog's own reconnect, restart or reset made says nothing about the link: counted, each repair
         # would bring on the next, heavier one. A link that does not come back fails its checks, which do count.
         drops = [t for t in drops if not own_drop(i, t, blip)]
@@ -3091,6 +3095,7 @@ class Link:
             "link": up,
             "gateway": answers,
             "drops": drops,
+            "backs": [lost for lost, back in pairs if back is not None],
             "roams": [d[0] for d in blips if d[0] in drops] if moved else [],
             "guests": guests(),
             "busy": busy(),
