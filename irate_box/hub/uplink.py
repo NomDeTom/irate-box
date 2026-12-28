@@ -31,6 +31,8 @@ Its settings, on /admin's Network page (and `install.sh --uplink`), each meaning
   Sensitivity the number of missed checks (a failed check, or the link dropping between two) within
               the pace's window that put the link on the ladder: together (an outage) or spread
               out (a flapping link); 1 to 20, 3 by default (fewer is more sensitive)
+              A flapping link whose gateway answers is reconnected once and no more, unless on_wedge is reboot
+              (a driver the owner does not trust)
   Reboot      hardware (the default): sync, then an immediate reset with no orderly shutdown, which a
               stuck device cannot hold; or soft: the system's own reboot, which the hardware watchdog
               resets after RebootWatchdogSec where it is armed
@@ -931,6 +933,7 @@ class Watch:
         self.outage = None  # {since, declared, done: [...], held: [...], next_reconnect, gap}
         self.miss_at = deque()  # the missed checks and link drops within the pace's window
         self.roam_at = set()  # those drops that were roams: back within `blip` on the same network
+        self.unsteady = False  # up and answering at the last look, so only a reconnect is for it (_unsteady)
         self.last_ok = None
         self.pause_until = 0.0
         self.owner_off = False
@@ -982,6 +985,7 @@ class Watch:
         self.miss_at.extend(sorted(drops))
         self.roam_at.update(d for d in obs.get("roams", ()) if d in drops)
         healthy = obs["link"] and obs.get("gateway") is not False
+        self.unsteady = False
         if not healthy:
             self.miss_at.append(now)
             if self.first_fail is None:
@@ -1183,6 +1187,7 @@ class Watch:
             o["wedged"] = wedged
             self.log(now, "wedged", f"The radio's driver looks wedged: {wedged}.")
         cause = self._cause(now, obs)
+        self.unsteady = self._unsteady(obs)
         own = obs.get("driver_reset")
         if own is not None:
             # The driver reset its device itself (its firmware stopped answering): left to it, as a
@@ -1352,6 +1357,7 @@ class Watch:
             and o["next_reconnect"]
             and now >= o["next_reconnect"]
             and not self._radio_first(o)
+            and not self.unsteady
         ):
             o["gap"] = min(o["gap"] * eff["backoff"], eff["max_repeat"])
             o["next_reconnect"] = now + o["gap"]
@@ -1365,6 +1371,15 @@ class Watch:
                 "auto",
             )
             return [act]
+        if self.unsteady and not o.get("said_unsteady"):
+            o["said_unsteady"] = True
+            self.log(
+                now,
+                "info",
+                f"The link works but is unsteady ({self.misses} drops or missed checks within {human(eff['window'])}). "
+                "The router answers, so the box does no more than reconnect once. "
+                "A weak signal or a busy channel can cause this.",
+            )
         st = self.stall(now)
         if st and not o.get("stalled"):
             o["stalled"] = True
@@ -1400,28 +1415,26 @@ class Watch:
         if step == "reboot" and at in self.reboots:
             self.reboots.remove(at)
 
-    def _roams_only(self, obs):
-        """On the ladder for roams alone: flapping, with every miss in the window a roam between access points
-        of the same network, and the link up with its gateway answering now. NetworkManager's background scan
-        roams every few minutes where a network has two access points; restarting the network service,
-        resetting the radio or rebooting mends nothing there, and each of them drops the hotspot too: counted
-        alone, an hour of roams would reset a working radio."""
+    def _unsteady(self, obs):
+        """On the ladder for drops alone: up, with its gateway answering now, and nothing pointing at the radio.
+        One reconnect, locked to the strongest access point, is all that can help such a link: a restart of the network
+        service, a radio reset or a reboot would each cut a working link, and the hotspot with it. A network with several
+        access points roams every few minutes, and an hour of that would reset a working radio.
+        An owner who chose to go as far as a reboot for a failed radio (on_wedge: reboot) has a driver they do not trust:
+        there, a drop that came back on the same access point still climbs the ladder; roams alone never do."""
         o = self.outage
-        return bool(
-            o
-            and o.get("flapping")
-            and obs.get("link")
-            and obs.get("gateway") is True
-            and self.miss_at
-            and all(m in self.roam_at for m in self.miss_at)
-        )
+        if not (o and o.get("flapping") and obs.get("link") and obs.get("gateway") is True):
+            return False
+        if o.get("cause") == "radio":
+            return False
+        return self.eff["on_wedge"] != "reboot" or all(m in self.roam_at for m in self.miss_at)
 
     def _held(self, now, obs, step, hand=False):
         eff = self.eff
         if step in ("restart", "radio", "reboot") and obs.get("driver_reset") is not None:
             return f"the radio's driver reset it itself {human(obs['driver_reset'])} ago: left to it"
-        if step in ("restart", "radio", "reboot") and not hand and self._roams_only(obs):
-            return "every miss was a roam between access points of the same network, and its gateway answers"
+        if step in ("restart", "radio", "reboot") and not hand and self._unsteady(obs):
+            return "the link is up and its gateway answers: it drops at times, and no more than a reconnect is for that"
         # A step that reaches every link waits while another link works, as the owner chose (box_steps); one
         # asked for by hand is the owner's own call.
         others = obs.get("others_up") or []
@@ -1465,6 +1478,8 @@ class Watch:
         o, eff = self.outage, self.eff
         if self._given_up(now, o):
             return None
+        if self.unsteady and "reconnect" in o["done"]:
+            return None  # up but unsteady: its one reconnect is done, and nothing heavier is for it
         start, floor = (self.episode["since"] if self.episode else o["declared"]), o["declared"]
         skip = ("reconnect", "restart") if self._radio_first(o) else ()
         allowed = self._allowed(o)
@@ -1477,6 +1492,7 @@ class Watch:
             and not self._passed(s)
             and s not in skip
             and s in allowed
+            and (s == "reconnect" or not self.unsteady)
         ]
         if o["next_reconnect"] and eff["repeat"] and "reconnect" in self.can and not skip:
             rest.append((o["next_reconnect"], "reconnect"))
@@ -1515,6 +1531,8 @@ class Watch:
             }
         if not o or not eff["steps"] or self.next_step(now):
             return None
+        if self.unsteady:
+            return None  # it works: not a stall, and said once as an event (_repair)
         allowed = self._allowed(o)
         needs = next(
             (s for s in STEPS if s in self.can and s not in eff["steps"] and s not in o["done"] and s in allowed), None

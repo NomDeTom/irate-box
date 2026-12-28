@@ -135,15 +135,16 @@ check("sensitivity as a number, from a form's string too", U.validate({"sensitiv
 
 
 # 3. Flapping: drops between checks are misses; past the line the link is on the ladder while it flaps.
-def flap(sens=3, can=ALL, hold=0, n=10, every=60, reach="standard"):
-    w = U.Watch(U.effective(C(reach, sens)))
+def flap(sens=3, can=ALL, hold=0, n=10, every=60, reach="standard", evidence=None, **kw):
+    w = U.Watch(U.effective(C(reach, sens, **kw)))
     acts = []
     for i in range(n):
         acts += [
             (i, a)
             for a in w.tick(
                 1000 + i * every,
-                {"link": True, "gateway": True, "drops": [1000 + i * every - 1], "can": can, "hold_until": hold},
+                {"link": True, "gateway": True, "drops": [1000 + i * every - 1], "can": can, "hold_until": hold}
+                | ({"wedged": evidence} if evidence and i >= 5 else {}),
             )
         ]
     return acts, w
@@ -414,9 +415,31 @@ check(
     (610, "restart") in a1 and a1[0] == (70, "reconnect"),
     a1[:3],
 )
-a, w = flap(reach="persistent", n=30, every=60)
+a, w = flap(reach="persistent", n=60, every=60)
 check(
-    "flapping on: climbs the ladder by the episode's times (brisk: restart at +5 min, radio at +15)",
+    "flapping with the gateway answering: one reconnect in an hour, and nothing heavier",
+    a == [(2, "pin")],
+    a,
+)
+check(
+    "  said once in plain words, and never as a stall: the link works",
+    sum("works but is unsteady" in e["text"] for e in w.events) == 1
+    and not any(e["kind"] == "stalled" for e in w.events)
+    and w.stall(1000 + 59 * 60) is None
+    and w.next_step(1000 + 59 * 60) is None,
+    [e["text"] for e in w.events],
+)
+a, w = flap(reach="persistent", n=30, every=60, evidence="scans keep failing as busy (32 in 2 minutes)")
+check(
+    "  flapping with evidence that the radio has failed: the ladder, as for any failed radio",
+    [x for _, x in a if x != "pin"][:2] == ["restart", "radio"],
+    a,
+)
+a, w = flap(reach="persistent", n=30, every=60, on_wedge="radio")
+check("  a failed radio set to be reset at once: still nothing heavier without evidence", a == [(2, "pin")], a)
+a, w = flap(reach="persistent", n=30, every=60, on_wedge="reboot")
+check(
+    "  the most aggressive choice for a radio (on_wedge: reboot): climbs by the episode's times (restart +5 min, radio +15)",
     [x for _, x in a if x != "pin"][:2] == ["restart", "radio"] and a[0][1] == "pin",
     a,
 )
@@ -1024,10 +1047,10 @@ check(
 check("  back on another network: not a roam, a miss", U.sort_drops(pairs, eff_i, False)[0] == [100.0, 300.0, 500.0])
 
 
-def roaming_night(ignore, every=300, hours=3, gw_fail_at=(), long_at=()):
+def roaming_night(ignore, every=300, hours=3, gw_fail_at=(), long_at=(), **kw):
     """A roam every `every` s (a 4 s blip), gentle pace, sensitivity 3; the gateway failing at the given checks;
     a 60 s loss of the link (no roam: past `blip`) ending at each check in long_at."""
-    eff = U.effective(C("gentle/reboot", ignore_roams=ignore))
+    eff = U.effective(C("gentle/reboot", ignore_roams=ignore, **kw))
     w = U.Watch(eff)
     acts = []
     for t in range(0, hours * 3600, 120):
@@ -1054,15 +1077,19 @@ check(
     a[:3],
 )
 check(
-    "  roams alone, the gateway answering: reconnects only, never a restart, a radio reset or a reboot (said once each)",
-    not any(x in ("restart", "radio", "reboot") for _, x in a)
-    and [e["step"] for e in w.events if e["kind"] == "held" and "every miss was a roam" in e["text"]]
+    "  roams alone, the gateway answering: one reconnect, never a restart, a radio reset or a reboot (said once each)",
+    [x for _, x in a] == ["pin"]
+    and [e["step"] for e in w.events if e["kind"] == "held" and "its gateway answers" in e["text"]]
     == ["restart", "radio", "reboot"],
     [(e["at"], e["text"]) for e in w.events if e["kind"] in ("repair", "held")],
 )
+a, w = roaming_night(False, on_wedge="reboot")
+check("  the same with on_wedge: reboot: roams alone are never the radio's fault", [x for _, x in a] == ["pin"], a)
 a, w = roaming_night(False, long_at=(1200, 1320, 1440))
+check("  real losses among the roams (60 s), the gateway answering: one reconnect", [x for _, x in a] == ["pin"], a)
+a, w = roaming_night(False, long_at=(1200, 1320, 1440), on_wedge="reboot")
 check(
-    "  roams with real losses of the link among them (60 s, past the blip): not roams alone, so it climbs as before",
+    "  the same with on_wedge: reboot: not roams alone, so it climbs",
     any(x in ("restart", "radio") for _, x in a),
     [x for _, x in a],
 )
@@ -1074,11 +1101,11 @@ check(
 )
 
 
-def ladder_replay(rows, tell_roams, start, end, step=120):
+def ladder_replay(rows, tell_roams, start, end, step=120, **kw):
     """lyra-bench's real roams (2026-11-09 20:00 to 03:30, its ladder record, BSSIDs replaced), its settings that
     night (gentle, reach reboot, sensitivity 3, roams counted), the gateway answering at every check (aic-monitor's
     minute checks all said ok). Each roam row with a duration was a drop and back."""
-    eff = U.effective(C("gentle/reboot"))
+    eff = U.effective(C("gentle/reboot", **kw))
     w = U.Watch(eff)
     blips = [(r["at"] - r["d"], r["at"]) for r in rows if r.get("k") == "roam" and r.get("d")]
     acts = []
@@ -1096,13 +1123,15 @@ _rows = [
     json.loads(ln)
     for ln in (Path(REPO) / "tests/fixtures/uplink-roams-lyra-bench-2026-11-09/ladder.jsonl").read_text().splitlines()
 ]
-a, w = ladder_replay(_rows, False, 1794254400, 1794262000)
+a, w = ladder_replay(_rows, False, 1794254400, 1794281400)
+check("lyra-bench's night replayed, no roam told apart: reconnects only", a and {x for _, x in a} == {"pin"}, a)
+a, w = ladder_replay(_rows, False, 1794254400, 1794262000, on_wedge="reboot")
 check(
-    "lyra-bench's night replayed as the watchdog saw it then: on the ladder for roams, a restart and a radio reset",
+    "  with on_wedge: reboot, as the watchdog saw it then: on the ladder for roams, a restart and a radio reset",
     "restart" in [x for _, x in a] and "radio" in [x for _, x in a],
     a,
 )
-a, w = ladder_replay(_rows, True, 1794254400, 1794281400)
+a, w = ladder_replay(_rows, True, 1794254400, 1794281400, on_wedge="reboot")
 check(
     "  with the roams told apart: the same night, locked reconnects only",
     a and all(x in ("pin", "reconnect") for _, x in a),

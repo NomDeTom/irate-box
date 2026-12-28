@@ -7864,7 +7864,10 @@ function drawLockAps() {
 function willText(eff) {
   return (
     `What this will do: it checks the link every ${dur(eff.check)}. When ${eff.sensitivity} checks have failed, or the link has dropped, ` +
-    `within ${dur(eff.window)}, recovery starts. A link that keeps dropping stays in recovery until it settles. Then it ${stepsInWords(eff)}. ` +
+    `within ${dur(eff.window)}, recovery starts. It then ${stepsInWords(eff)}. ` +
+    (eff.on_wedge === "reboot"
+      ? "A link that keeps dropping stays in recovery until it settles, unless it only moves between access points. "
+      : "A link that keeps dropping but still reaches the router is only reconnected, once. ") +
     `Outages within ${dur(eff.relapse)} of each other are one episode. A step that did not hold is not repeated while a heavier step remains. ` +
     "A reconnect after the first locks to the strongest access point. " +
     "If it can tell that the network is at fault (gone from the scan, not letting the box join, the gateway silent), it only reconnects. " +
