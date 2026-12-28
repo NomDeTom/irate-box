@@ -2096,6 +2096,36 @@ for wedge, follows in (("reboot", [(780, "reboot")]), ("radio", [(1200, "radio")
         a,
     )
 
+# The radio comes back from its reset, but the network does not: the steps passed over for the radio come after all.
+for wedge in ("radio", "reboot"):
+    for then in ("absent", "join", "gateway"):
+        w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": wedge})))
+        a = [(t, x) for t in range(0, 300, 60) for x in w.tick(t, down | {"cause": "radio"})]
+        a += [
+            (t, x)
+            for t in range(300, 1500, 60)
+            for x in w.tick(
+                t, down | {"cause": then, "link": then == "gateway", "gateway": False if then == "gateway" else None}
+            )
+        ]
+        check(
+            f"a failed radio reset and back, then the network at fault ({then}), on_wedge {wedge}: reconnects",
+            radios(a)[:1] == [120]
+            and [x for t, x in a if t >= 300][:1] == ["reconnect"]
+            and "stalled" not in [e["kind"] for e in w.events],
+            a,
+        )
+
+# The page's next step is the one taken, two of them being due together.
+w = U.Watch(U.effective(U.validate({"pace": "steady", "on_wedge": "reboot"})))
+wrong = []
+for t in range(0, 3600, 60):
+    said = w.next_step(t)
+    took = w.tick(t, down | {"cause": "join"})
+    if took and said and {"pin": "reconnect"}.get(took[0], took[0]) != said["step"]:
+        wrong.append((t, said["step"], took))
+check("joining fails, on_wedge reboot: the page's next step is the one taken", not wrong, wrong)
+
 # A cable pulled out and put back starts afresh: its adapter's earlier resets do not put off the next.
 w = U.Watch(
     U.effective(U.validate({"pace": "steady", "reach": "radio", "on_wedge": "radio"})),

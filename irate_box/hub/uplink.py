@@ -1137,6 +1137,11 @@ class Watch:
         elif not (seen == "absent" and o["broken"] and now - o.get("suspect_seen", 0) <= SUSPECT_BLINK):
             o.pop("suspect_at", None)
         if cause and cause != o.get("cause"):
+            if o.get("cause") == "radio" and o["skipped"]:
+                # The radio is back, and the network is what is missing now: the lighter steps passed over for the
+                # radio's sake can help again.
+                o["done"] = [s for s in o["done"] if s not in o["skipped"]]
+                o["skipped"] = []
             o["cause"] = cause
             says = (
                 f"{'an adapter' if self.labels['radio'] != STEP_LABEL['radio'] else 'a radio'} reset, then a reboot if it is not back"
@@ -1550,7 +1555,7 @@ class Watch:
         if self._given_up(now, o):
             return None
         start, floor = (self.episode["since"] if self.episode else o["declared"]), o["declared"]
-        skip = ("reconnect", "restart") if self._radio_first(o) else ()
+        skip = ("reconnect", "restart") if self._radio_first(o) and "radio" not in o["done"] else ()
         allowed = self._allowed(o)
         rest = [
             (max(start + eff["steps"][s], floor), s)
@@ -1578,7 +1583,7 @@ class Watch:
             rest.append((o["radio_at"] + RADIO_WAIT, "reboot"))
         if not rest:
             return None
-        at, step = min(rest)
+        at, step = min(rest, key=lambda r: (r[0], STEPS.index(r[1])))  # due together: the lighter first, as _repair
         return {"step": step, "label": self.labels[step], "at": max(at, now)}
 
     def stall(self, now):
