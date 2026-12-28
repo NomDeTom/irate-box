@@ -8970,6 +8970,7 @@ function drawRoaming(inv, uplink, wifi) {
     chosen.roaming === "lock" &&
     uplink &&
     uplink.state !== "up" &&
+    !uplink.unsteady &&
     !roaming.aps.some((accessPoint) => accessPoint.bssid === chosen.lock_bssid);
   if (lockGone) {
     lines.push(
@@ -9541,7 +9542,7 @@ function renderNetwork(data) {
         ),
       ),
   ]);
-  const down = uplink && !uplink.stale && uplink.state !== "up";
+  const down = uplink && !uplink.stale && uplink.state !== "up" && !uplink.unsteady;
   badge("network", down ? "!" : "");
 
   const stale = !inv || Date.now() / 1000 - inv.at > 60 * 60;
