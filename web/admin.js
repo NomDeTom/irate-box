@@ -7761,11 +7761,11 @@ const WEDGE_WORDS = {
   ],
   radio: [
     "Reset the radio at once",
-    "Reconnecting or restarting cannot repair a failed radio. The box goes straight to the radio reset, if the maximum action includes it and the box is not deferring for guests.",
+    "Reconnecting or restarting cannot repair a failed radio. The box goes straight to the radio reset, if the maximum action includes it and the box is not deferring for guests. If the radio is not back, the box resets it again after 10 minutes, after 30 minutes, and then every hour.",
   ],
   reboot: [
     "Reset the radio, then reboot",
-    "The same as the previous option. The box also reboots if the radio does not return 3 minutes after the reset. This applies only if the maximum action includes a reboot. The reboot limits still apply: a maximum per day, and no reboot during a build or an update.",
+    "The same as the previous option. The box also reboots if the radio does not return 3 minutes after the reset. This applies only if the maximum action includes a reboot. The reboot limits still apply: a maximum per day, and no reboot during a build or an update. For a driver you do not trust: the box also resets the radio, at most once an hour, when the network is in range but the box cannot join it, or the router does not answer, for 10 minutes.",
   ],
 };
 // How the reboot step restarts the box, where a stuck device can hold an orderly shutdown.
@@ -7862,6 +7862,7 @@ function drawLockAps() {
 }
 
 function willText(eff) {
+  const suspects = eff.on_wedge === "reboot" && "radio" in (eff.steps || {});
   return (
     `What this will do: it checks the link every ${dur(eff.check)}. When ${eff.sensitivity} checks have failed, or the link has dropped, ` +
     `within ${dur(eff.window)}, recovery starts. It then ${stepsInWords(eff)}. ` +
@@ -7870,12 +7871,15 @@ function willText(eff) {
       : "A link that keeps dropping but still reaches the router is only reconnected, once. ") +
     `Outages within ${dur(eff.relapse)} of each other are one episode. A step that did not hold is not repeated while a heavier step remains. ` +
     "A reconnect after the first locks to the strongest access point. " +
-    "If it can tell that the network is at fault (gone from the scan, not letting the box join, the gateway silent), it only reconnects. " +
-    `In that case it never resets the radio or reboots${eff.give_up ? `, and it stops after ${dur(eff.give_up)}` : ", and it retries for as long as needed"}. ` +
+    "If it can tell that the network is at fault (gone from the scan, not letting the box join, the gateway silent), it only reconnects" +
+    (suspects
+      ? ", with one exception: a WiFi network that is in range but does not let the box join, or whose gateway is silent, gets a radio reset after 10 minutes, at most once an hour. In that case it never reboots"
+      : ". In that case it never resets the radio or reboots") +
+    `${eff.give_up ? `, and it stops after ${dur(eff.give_up)}` : ", and it retries for as long as needed"}. ` +
     (eff.on_wedge === "reboot"
-      ? "A failed radio is reset at once. The box reboots if the radio is not back 3 minutes later."
+      ? "A failed radio is reset at once, and again until it is back. The box reboots if the radio is not back 3 minutes later."
       : eff.on_wedge === "radio"
-        ? "A failed radio is reset at once."
+        ? "A failed radio is reset at once, and again until it is back."
         : "A failed radio goes through the recovery steps like any outage.") +
     ("reboot" in (eff.steps || {})
       ? eff.reboot_kind === "soft"

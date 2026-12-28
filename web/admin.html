@@ -3867,8 +3867,9 @@
                           <div class="up-col">
                             <div class="up-sub">
                               <h6 id="up-h-unavail" data-i18n="admin.network.h-up-unavail">Network unavailable</h6>
-                              <!-- The network at fault (gone, not letting the box join, the gateway silent): reconnects only,
-                                 never a radio reset or a reboot; how often, and for how long (uplink.py retry, give_up). -->
+                              <!-- The network at fault (gone, not letting the box join, the gateway silent): reconnects, and a
+                                 radio reset only with on_wedge reboot (uplink.py SUSPECT_CAUSES), never a reboot; how often, and for
+                                 how long (uplink.py retry, give_up). -->
                               <div class="up-group">
                                 <span
                                   class="setting-name"

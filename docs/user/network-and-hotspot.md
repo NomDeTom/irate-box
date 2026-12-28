@@ -35,9 +35,11 @@ The watchdog also finds out why the link is down.
 
 - The failed radio waits its turn in the recovery steps.
 - The box resets the radio at once.
-- The box resets the radio at once. If the radio is not back after three minutes, the box restarts.
+- The box resets the radio at once. If the radio is not back after three minutes, the box restarts. Use this choice for a driver that you do not trust.
 
-**The network is unavailable.** The network is out of range, the network does not let the box join, or the router does not answer. A reset or a reboot cannot help. The box only reconnects. Under **Network unavailable**, set **Retry interval**
+If a radio reset does not bring the radio back, the box resets it again after 10 minutes, after 30 minutes, and then every hour.
+
+**The network is unavailable.** The network is out of range, the network does not let the box join, or the router does not answer. Usually, a reset or a reboot cannot help. The box only reconnects. But a driver that fails can look the same. With the last choice of **Failed radio**, the box also resets the radio when it cannot join a network in range, or the router does not answer, for 10 minutes. It does this at most once an hour. Each reset stops a hotspot on the same radio for up to a minute. Under **Network unavailable**, set **Retry interval**
 (eager, steady, or sparing for a box on a battery) and **Retry period** (forever by default, or an hour, a day or a
 week).
 
