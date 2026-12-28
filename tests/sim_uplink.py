@@ -2596,6 +2596,24 @@ check(
     (was, w.outage),
 )
 
+
+# A hold that ends with several steps due: the reconnect still comes first.
+w = U.Watch(U.effective(U.validate({"pace": "steady"})))
+gone = {"link": False, "gateway": None, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9, "cause": None}
+a = [(t, x) for t in range(0, 900, 60) for x in w.tick(t, gone | {"hold_until": 720})]
+check("a hold ends with a restart due too: the reconnect comes first", a[:1] == [(720, "reconnect")], a)
+w = U.Watch(U.effective(U.validate({"pace": "steady"})))
+for t in range(0, 720, 60):
+    w.tick(t, gone | {"hold_until": 720})
+check("  and the page says so meanwhile", w.next_step(660)["step"] == "reconnect", w.next_step(660))
+
+# A short drop told while the present one is still too young to tell: the steps count from the present one.
+w = U.Watch(U.effective(U.validate({"pace": "steady", "sensitivity": 2})))
+w.tick(1000, gone | {"drops": [930], "backs": [930]})
+check("an earlier drop that came back does not start the clock", w.down_since == 1000, w.down_since)
+w.tick(1015, gone | {"drops": [990], "backs": []})
+check("  the drop still open does, told a check late", w.down_since == 990, w.down_since)
+
 # Tonight's ladder (lyra-tft, 2026-11-30): down 03:10:05, the radio wedged at 03:11:20, the radio step at
 # 03:12:59 once the driver's own 90 s was over, and then the box stayed gone. With the reboot step possible for
 # a radio that has gone, it comes RADIO_WAIT after the radio reset instead of a stall and a skip hours later.
