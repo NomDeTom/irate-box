@@ -1769,6 +1769,8 @@ def repairs_for(backend, iface, gone=None):
     here = (SYS_NET / iface).exists()
     facts = netinv.device_facts(iface) if here else (gone or {})
     wifi = (SYS_NET / iface / "phy80211").exists() if here else bool(gone)
+    if here and not wifi:
+        can.discard("pin")  # no access point to lock to
     cable = here and not wifi and link_kind(iface) == "ethernet"
     if (wifi or cable) and (facts.get("usb") or facts.get("driver")):
         can.add("radio")
