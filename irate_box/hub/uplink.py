@@ -23,7 +23,7 @@ Links  Each link (a WiFi client, a cable, a USB adapter; never one of the box's 
 Its settings, on /admin's Network page (and `install.sh --uplink`), each meaning one thing:
 
   Pace        how soon it first acts once the link is down, how often it reconnects again, and
-              when each heavier step comes: gentle, steady, brisk, urgent
+              when each heavier step comes: gentle, steady (the default), brisk, urgent
   Reach       the heaviest step it may take: watch (log only), reconnect, restart, radio, reboot
               (the default: the highest; a reboot at most 3 a day, never during a build or update)
   Guests      protect (the default): no radio reset or reboot, nor a restart when the hotspot
@@ -38,7 +38,8 @@ Its settings, on /admin's Network page (and `install.sh --uplink`), each meaning
 Any single value can be overridden (the page's "Custom" fields): see FIELDS. The ladder,
 mildest first: reconnect (rescan and bring the profile up again), restart (NetworkManager,
 or wpa_supplicant / ifupdown / networkd), radio (unbind and rebind the USB radio, or reload
-its driver), reboot. Each step waits its time after the link went on the ladder; a step that
+its driver), reboot. Each step waits its time from when the link dropped, not from when the misses
+added up or NetworkManager gave up (a flapping link's: from when it went on the ladder); a step that
 did not help is not repeated, but reconnect is, with back-off (locked to the strongest access
 point after the first, or at once when the link is flapping).
 Outages close together are one episode: one that starts within `relapse` (15 min) of the
@@ -159,7 +160,7 @@ STEP_LABEL = {
 
 # Two dials, each meaning one thing:
 # PACE: how soon after an outage is declared it first acts, how often it reconnects again, and when
-# each heavier step comes (seconds after it went on the ladder, counted across an episode); and REACH:
+# each heavier step comes (seconds after the link dropped, counted across an episode); and REACH:
 # the heaviest step it may take at all. Gentle and far-reaching at once is a real choice now.
 # A pace's window is the time it counts missed checks over: the sensitivity's number of misses within it puts the link on the ladder.
 PACE = {
@@ -227,7 +228,7 @@ BSSID_RE = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 # The default reach is the highest; guests stay protected, and a reboot keeps its guards (the daily cap, the gap, not while
 # a build or an update runs, not soon after boot).
 DEFAULT = {
-    "pace": "gentle",
+    "pace": "steady",
     "reach": "reboot",
     "guests": "protect",
     "sensitivity": 3,
@@ -925,6 +926,7 @@ class Watch:
         self.reboots = list(reboots or [])
         self.misses = 0
         self.first_fail = None
+        self.down_since = None  # when the link last dropped, while the checks go on failing
         self.outage = None  # {since, declared, done: [...], held: [...], next_reconnect, gap}
         self.miss_at = deque()  # the missed checks and link drops within the pace's window
         self.roam_at = set()  # those drops that were roams: back within `blip` on the same network
@@ -972,6 +974,7 @@ class Watch:
                     "Disconnected by hand (nmcli device disconnect): left alone until it is connected again.",
                 )
             self.misses, self.first_fail, self.outage, self.episode = 0, None, None, None
+            self.down_since = None
             self.miss_at.clear()
             return []
         self.owner_off = False
@@ -983,6 +986,10 @@ class Watch:
             self.miss_at.append(now)
             if self.first_fail is None:
                 self.first_fail = min([now, *drops])
+            # The last drop before the first failed check: an earlier one had come back. A drop can also be told a
+            # check late (DropWatcher.take). Brief joins between two failed checks don't start it afresh.
+            began = max(drops) if drops and not obs["link"] else now
+            self.down_since = began if self.down_since is None else min(self.down_since, began)
         while self.miss_at and self.miss_at[0] < now - eff["window"]:
             self.miss_at.popleft()
         self.roam_at.intersection_update(self.miss_at)
@@ -1027,11 +1034,12 @@ class Watch:
             if not obs["link"]
             else f"The gateway stopped answering ({n} missed checks within {w}).",
         )
-        self._episode(now, since)
+        self._episode(now, since, now if flapping else self.down_since)
 
-    def _episode(self, now, start):
+    def _episode(self, now, start, counted):
         """An outage (or a flapping link's repair) begins: within `relapse` of the last one's end it
-        continues the episode, and what was done last time did not hold; else a new episode."""
+        continues the episode, and what was done last time did not hold; else a new episode, whose steps'
+        times count from `counted`."""
         ep, eff = self.episode, self.eff
         if ep and ep["last_end"] is not None and start - ep["last_end"] <= eff["relapse"]:
             ep["outages"] += 1
@@ -1047,9 +1055,8 @@ class Watch:
                     f"(outage {ep['outages']} of this episode).",
                 )
             return ep
-        # The steps' times count from when it went on the ladder (not from the window's first miss).
         self.episode = {
-            "since": now,
+            "since": counted,
             "outages": 1,
             "failed": [],
             "tried": [],
@@ -1092,7 +1099,7 @@ class Watch:
                 ep["last_end"] = ep["end_was"] = now
                 ep["last_done"] = done
                 ep["tried"] += [s for s in done if s not in ep["tried"]]
-        self.first_fail, self.outage, self.last_ok = None, None, now
+        self.first_fail, self.down_since, self.outage, self.last_ok = None, None, None, now
         if ep and ep["last_end"] is not None and now - ep["last_end"] >= eff["relapse"]:
             if ep["outages"] > 1:
                 tried = ", ".join(self.labels[s] for s in ep["tried"]) or "nothing"
@@ -1310,6 +1317,8 @@ class Watch:
             and not self._passed(s)
             and s in allowed
         ]
+        if o["declared"] == now and "reconnect" in due and "reconnect" in can:
+            due = ["reconnect"]  # a high sensitivity can use up a heavier step's time: the mildest still comes first
         for step in reversed(due):  # the heaviest step that is due, once
             if step not in can:
                 o["done"].append(step)
