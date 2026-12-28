@@ -1239,6 +1239,11 @@ class Watch:
         return o.get("cause") == "radio" and self.eff["on_wedge"] in ("radio", "reboot")
 
     @staticmethod
+    def _marks(o, step):
+        """Which of the outage's lists hold this step."""
+        return {k: step in o.get(k, ()) for k in ("done", "skipped", "for_radio")}
+
+    @staticmethod
     def _pass_lighter(o):
         """Reconnecting and restarting can't mend a failed radio: neither is taken for one."""
         lighter = [s for s in ("reconnect", "restart") if s not in o["done"]]
@@ -1250,6 +1255,7 @@ class Watch:
     def _repair(self, now, obs):
         eff, o = self.eff, self.outage
         o.pop("hand_was", None)  # that step was taken
+        o["marks"] = (now, {s: self._marks(o, s) for s in STEPS})  # before this check's own decision
         o["broken"] = not obs["link"] or obs.get("gateway") is False
         wedged = obs.get("wedged")
         if wedged and not o.get("wedged"):
@@ -1499,7 +1505,9 @@ class Watch:
         if o:
             was = o.get("hand_was")
             if was and was[0] == step:
-                _step, o["done"], o["skipped"], o["for_radio"] = o.pop("hand_was")
+                for k, had in o.pop("hand_was")[1].items():
+                    if had != (step in o.get(k, ())):
+                        o[k] = [*o.get(k, ()), step] if had else [s for s in o[k] if s != step]
             elif step in o["done"]:
                 o["done"].remove(step)
             if step == "radio" and "radio_was" in o:
@@ -1673,11 +1681,16 @@ class Watch:
             self.reboots.append(now)
         if self.outage:
             o = self.outage
-            o["hand_was"] = (step, o["done"], o["skipped"], o.get("for_radio", []))  # what hold_taken goes back to
+            # What hold_taken puts back for this step: how it stood before this round, in which the box may have
+            # decided on it too.
+            at, marks = o.get("marks", (None, {}))
+            o["hand_was"] = (step, marks[step] if at == now else self._marks(o, step))
             o["done"] = [*o["done"], *([step] if step not in o["done"] else [])]
             o["skipped"] = [s for s in o["skipped"] if s != step]
             o["for_radio"] = [s for s in o.get("for_radio", ()) if s != step]
-        if self.outage and step == "radio":
+        if (
+            self.outage and step == "radio" and self.outage.get("radio_tried") != now
+        ):  # else the box's own, just decided
             o = self.outage
             self._radio_taken(o, now)
             if o.get("cause") == "radio":

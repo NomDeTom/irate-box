@@ -2438,9 +2438,40 @@ w.hold_taken(100, "restart", "the driver reset it itself")
 after = {k: list(w.outage[k]) for k in ("done", "skipped", "for_radio")}
 w.eff = wedge("ladder")
 acts = [x for t in range(120, 720, 20) for x in w.tick(t, lost("radio"))]
+same = all(sorted(before[k]) == sorted(after[k]) for k in before)
+check("  and a restart by hand that was held is still due", same and "restart" in acts, (before, after, acts))
+
+w = U.Watch(wedge("reboot"))
+for t in range(0, 40, 20):
+    w.tick(t, lost("radio"))
+both = w.tick(40, lost("radio"))
+w.by_hand(40, lost("radio"), "radio")
+n = w.outage["radio_n"]
+w.hold_taken(40, "radio", "the hotspot has just moved")
+left = (w.outage.get("radio_n"), w.outage.get("radio_tried"), w.outage.get("radio_at"), "radio" in w.outage["done"])
+again = w.tick(60, lost("radio"))
 check(
-    "  and a restart by hand that was held is still due", before == after and "restart" in acts, (before, after, acts)
+    "a radio reset by the box and by hand in one round: one reset, and none once held",
+    both == ["radio"] and n == 1 and left == (0, None, None, False) and again == ["radio"],
+    (both, n, left, again),
 )
+
+for hand in ("radio", "restart"):
+    w = U.Watch(wedge("ladder"))
+    acts = []
+    for t in range(0, 1200, 20):
+        acts = w.tick(t, lost("join"))
+        if acts == ["restart"]:
+            break
+    w.by_hand(t, lost("join"), hand)
+    for step in dict.fromkeys([*acts, hand]):
+        w.hold_taken(t, step, "the hotspot has just moved")
+    later = [x for u in range(t + 20, t + 100, 20) for x in w.tick(u, lost("join"))]
+    check(
+        f"the box's restart and a {hand} by hand in one round, both held: the restart is still due",
+        acts == ["restart"] and "restart" in later,
+        (acts, later),
+    )
 
 together = {"steps": {"reconnect": 10, "restart": 60, "radio": 60}}
 w = U.Watch(U.effective(U.validate({"pace": "steady", "overrides": together})))
