@@ -2066,6 +2066,60 @@ check(
     a,
 )
 
+
+# A scan that misses the network now and then does not put the reset off; a network that has gone does.
+def joins_but(absent):
+    w = U.Watch(U.effective(U.validate({"pace": "steady", "on_wedge": "reboot"})))
+    return [(t, x) for t in range(0, 7200, 60) for x in w.tick(t, down | {"cause": "absent" if absent(t) else "join"})]
+
+
+a = joins_but(lambda t: t % 540 == 480)
+check(
+    "joining fails, one look in nine finds no network: reset all the same, not at such a look",
+    radios(a) == [780, 4380],
+    a,
+)
+a = joins_but(lambda t: 240 <= t < 720)
+check("  the network gone for 8 min: the 10 min start again when it is back", radios(a)[:1] == [1320], a)
+
+# A failed radio reset by hand before the box's own turn (a pause holds it back): what follows is as after its own reset.
+for wedge, follows in (("reboot", [(780, "reboot")]), ("radio", [(1200, "radio")])):
+    w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": wedge})))
+    w.pause_until = 660
+    gone = down | {"cause": "radio"}
+    a = [(t, x) for t in range(0, 600, 60) for x in w.tick(t, gone)]
+    a += [(600, x) for x in w.by_hand(600, gone, "radio")[0]]
+    a += [(t, x) for t in range(660, 1260, 60) for x in w.tick(t, gone)]
+    check(
+        f"a failed radio reset by hand, on_wedge {wedge}: no restart of the network after it",
+        a[:2] == [(600, "radio"), *follows],
+        a,
+    )
+
+# A cable pulled out and put back starts afresh: its adapter's earlier resets do not put off the next.
+w = U.Watch(
+    U.effective(U.validate({"pace": "steady", "reach": "radio", "on_wedge": "radio"})),
+    labels={"radio": "reset the adapter"},
+)
+a = []
+for start, cause in (
+    (0, "cable"),
+    (300, "plugged"),
+    (900, "cable"),
+    (1200, "plugged"),
+    (1800, "cable"),
+    (2100, "plugged"),
+):
+    a += [(t, x) for t in range(start, start + 600, 60) for x in w.tick(t, down | {"cause": cause})]
+was = w.outage.get("radio_n", 0)
+w.tick(2700, down | {"cause": "cable"})
+w.tick(2760, down | {"cause": "plugged"})
+check(
+    "a cable plugged back in: its adapter's earlier resets are not counted",
+    was == 1 and "radio_n" not in w.outage and "radio_at" not in w.outage,
+    (was, w.outage),
+)
+
 # Tonight's ladder (lyra-tft, 2026-11-30): down 03:10:05, the radio wedged at 03:11:20, the radio step at
 # 03:12:59 once the driver's own 90 s was over, and then the box stayed gone. With the reboot step possible for
 # a radio that has gone, it comes RADIO_WAIT after the radio reset instead of a stall and a skip hours later.

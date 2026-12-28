@@ -7862,13 +7862,17 @@ function drawLockAps() {
 }
 
 function willText(eff) {
+  const suspects = eff.on_wedge === "reboot" && "radio" in (eff.steps || {});
   return (
     `What this will do: it checks the link every ${dur(eff.check)}. When ${eff.sensitivity} checks have failed, or the link has dropped, ` +
     `within ${dur(eff.window)}, recovery starts. A link that keeps dropping stays in recovery until it settles. Then it ${stepsInWords(eff)}. ` +
     `Outages within ${dur(eff.relapse)} of each other are one episode. A step that did not hold is not repeated while a heavier step remains. ` +
     "A reconnect after the first locks to the strongest access point. " +
-    "If it can tell that the network is at fault (gone from the scan, not letting the box join, the gateway silent), it only reconnects. " +
-    `In that case it never ${eff.on_wedge === "reboot" && "radio" in (eff.steps || {}) ? "reboots, and it resets the radio at most once an hour, after 10 minutes, if the network is in range" : "resets the radio or reboots"}${eff.give_up ? `, and it stops after ${dur(eff.give_up)}` : ", and it retries for as long as needed"}. ` +
+    "If it can tell that the network is at fault (gone from the scan, not letting the box join, the gateway silent), it only reconnects" +
+    (suspects
+      ? ", with one exception: a WiFi network that is in range but does not let the box join, or whose gateway is silent, gets a radio reset after 10 minutes, at most once an hour. In that case it never reboots"
+      : ". In that case it never resets the radio or reboots") +
+    `${eff.give_up ? `, and it stops after ${dur(eff.give_up)}` : ", and it retries for as long as needed"}. ` +
     (eff.on_wedge === "reboot"
       ? "A failed radio is reset at once, and again until it is back. The box reboots if the radio is not back 3 minutes later."
       : eff.on_wedge === "radio"
