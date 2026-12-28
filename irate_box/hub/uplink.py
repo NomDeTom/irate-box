@@ -31,8 +31,8 @@ Its settings, on /admin's Network page (and `install.sh --uplink`), each meaning
   Sensitivity the number of missed checks (a failed check, or the link dropping between two) within
               the pace's window that put the link on the ladder: together (an outage) or spread
               out (a flapping link); 1 to 20, 3 by default (fewer is more sensitive)
-              A flapping link whose gateway answers is reconnected once and no more, unless on_wedge is reboot
-              (a driver the owner does not trust)
+              A flapping link whose gateway answers is reconnected once and no more, unless its radio's driver
+              looks wedged, or on_wedge is reboot (a driver the owner does not trust)
   Reboot      hardware (the default): sync, then an immediate reset with no orderly shutdown, which a
               stuck device cannot hold; or soft: the system's own reboot, which the hardware watchdog
               resets after RebootWatchdogSec where it is armed
@@ -2247,13 +2247,12 @@ class Ladder:
             jsonlog.rewrite(self.path, self.rows)
 
 
-_own_steps = {}  # iface, or "*" for every link: (start, end) of the last step this watchdog took there
+_own_steps = {}  # iface, or "*" for every link: the (start, end) of the last steps this watchdog took there
 
 
 def own_drop(iface, lost, blip):
     """Whether a drop at `lost` came from this watchdog's own step on the link: while it ran, or within `blip` after."""
-    spans = (_own_steps.get(k) for k in (iface, "*"))
-    return any(s and s[0] <= lost <= s[1] + blip for s in spans)
+    return any(s[0] <= lost <= s[1] + blip for k in (iface, "*") for s in _own_steps.get(k, ()))
 
 
 def sort_drops(pairs, eff, same_network):
@@ -2913,7 +2912,10 @@ class Link:
                     self.reset_mine, self.reset_learned = self.kind == "wifi", False
             notify.watchdog()
             # A restart of the network service drops every link, the other steps this one.
-            _own_steps["*" if step == "restart" else self.iface] = (began, time.time())
+            # Several can come in one round (two links, or one asked for by hand): one must not hide another.
+            _own_steps.setdefault("*" if step == "restart" else self.iface, deque(maxlen=8)).append(
+                (began, time.time())
+            )
             if result:
                 w.log(time.time(), "result", str(result)[:300])
 
@@ -3211,6 +3213,8 @@ def _status(w, now, chosen, iface, backend, can, up, gw, answers, obs, pinned, d
         if w.owner_off
         else "stalled"
         if stall
+        else "checking"
+        if w.unsteady  # it works: an unsteady link is not a link that is down
         else "down"
         if w.outage
         else "checking"
@@ -3230,6 +3234,7 @@ def _status(w, now, chosen, iface, backend, can, up, gw, answers, obs, pinned, d
         "gateway_answers": answers,
         "since": w.outage["since"] if w.outage else w.last_ok,
         "misses": w.misses,
+        "unsteady": w.unsteady,
         "guests": obs["guests"],
         "outage": ({k: w.outage[k] for k in ("since", "declared", "done", "held", "skipped")} if w.outage else None),
         "wedged": (w.outage or {}).get("wedged"),

@@ -429,6 +429,9 @@ check(
     and w.next_step(1000 + 59 * 60) is None,
     [e["text"] for e in w.events],
 )
+looks = {"backend": "networkmanager", "can": ALL, "up": True, "gw": "192.0.2.1", "answers": True, "pinned": None}
+st = U._status(w, 1000 + 59 * 60, C("persistent", 3), "nonet0", obs={"guests": 0}, dry=True, **looks)
+check("  the page does not call it down", (st["state"], st["unsteady"]) == ("checking", True), st)
 a, w = flap(reach="persistent", n=30, every=60, evidence="scans keep failing as busy (32 in 2 minutes)")
 check(
     "  flapping with evidence that the radio has failed: the ladder, as for any failed radio",
@@ -1992,15 +1995,15 @@ try:
     # A drop made by the watchdog's own step is not a miss: lyra-bench, 2026-12-26, where each locked reconnect
     # dropped the link for 2 to 5 s on the same access point, and so let through a restart and then a radio reset.
     U._own_steps.clear()
-    U._own_steps["wlan0"] = (2170.0, 2177.0)
+    U._own_steps["wlan0"] = [(2170.0, 2177.0)]
     bw.next = [(2174.0, 2176.8)]
     ours = roamer.look(2180, chosen, bw)
     bw.next = [(2230.0, 2232.0)]
     later = roamer.look(2240, chosen, bw)
-    bw.next, U._own_steps["wlan0"] = [(2290.0, 2292.0)], (2170.0, 2177.0)
-    U._own_steps["*"] = (2288.0, 2289.0)
+    bw.next, U._own_steps["wlan0"] = [(2290.0, 2292.0)], [(2170.0, 2177.0)]
+    U._own_steps["*"] = [(2230.0, 2231.0), (2288.0, 2289.0), (2330.0, 2331.0)]
     restarted = roamer.look(2300, chosen, bw)
-    U._own_steps["*"], U._own_steps["eth0"] = (0.0, 0.0), (2349.0, 2351.0)
+    U._own_steps["*"], U._own_steps["eth0"] = [], [(2349.0, 2351.0)]
     bw.next = [(2350.0, 2352.0)]
     other = roamer.look(2360, chosen, bw)
     U._own_steps.clear()
@@ -2029,6 +2032,8 @@ try:
         one_link == {"wlan0"} and set(U._own_steps) == {"wlan0", "*"},
         (one_link, U._own_steps),
     )
+    roamer.act(2400, ["restart"], dict)
+    check("  two in one round: the second does not hide the first", len(U._own_steps["*"]) == 2, U._own_steps)
     U._own_steps.clear()
     # What holds back a reboot meant for another link: lyra-tft, 2026-12-26, rebooted for its spare radio when the
     # working link dropped for one second.

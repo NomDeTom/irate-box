@@ -27,7 +27,7 @@ These settings control the watchdog:
 
 **Recovery actions** lets you turn off a step for one link. Use it for a radio that a restart makes unstable. The watchdog then goes from a reconnect directly to a radio reset. The Box doctor tells you when a step does not help on a link that fails often. It shows a button to leave the step out.
 
-**The link works but drops at times.** If the router answers, the watchdog reconnects the link once and does nothing heavier. A weak signal or a busy channel can cause such drops. If you do not trust the driver of the radio, set **Failed radio** to its last choice. The watchdog then does the recovery steps for these drops too, but not when the link only moves between access points.
+**The link works but drops at times.** If the router answers and the radio shows no fault, the watchdog reconnects the link once and does nothing heavier. A weak signal or a busy channel can cause such drops. If you do not trust the driver of the radio, set **Failed radio** to its last choice. The watchdog then does the recovery steps for these drops too, but not when the link only moves between access points.
 
 The watchdog also finds out why the link is down.
 
