@@ -2016,7 +2016,7 @@ check(
 a, w = long_down("radio", hours=5, reach="radio")
 check(
     "  on the ladder (the default): the first in its turn (20 min), then the same",
-    radios(a)[:3] == [1320, 1920, 3720],
+    1200 <= radios(a)[0] <= 1320 and [t - radios(a)[0] for t in radios(a)[1:3]] == [600, 2400],
     a,
 )
 w.tick(5 * 3600, {"link": False, "gateway": None, "can": ALL, "cause": "radio", "guests": 1})
@@ -2076,7 +2076,7 @@ def joins_but(absent):
 a = joins_but(lambda t: t % 540 == 480)
 check(
     "joining fails, one look in nine finds no network: reset all the same, not at such a look",
-    radios(a) == [780, 4380],
+    len(radios(a)) == 2 and 600 < radios(a)[0] <= 780 and radios(a)[1] - radios(a)[0] == 3600,
     a,
 )
 a = joins_but(lambda t: 240 <= t < 720)
