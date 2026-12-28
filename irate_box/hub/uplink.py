@@ -1142,7 +1142,11 @@ class Watch:
                 # radio's sake can help again.
                 o["done"] = [s for s in o["done"] if s not in o["skipped"]]
                 o["skipped"] = []
+            if o.get("cause") == "radio":
+                o.pop("radio_at", None)  # it came back: a reboot for a radio that stays away counts from its next reset
             o["cause"] = cause
+            if self._radio_first(o) and "radio" in o["done"]:
+                self._pass_lighter(o)  # failed again: as at its first failure
             says = (
                 f"{'an adapter' if self.labels['radio'] != STEP_LABEL['radio'] else 'a radio'} reset, then a reboot if it is not back"
                 if cause == "radio"
@@ -1230,6 +1234,14 @@ class Watch:
         """A failed radio, and the owner's choice to reset it at once rather than climb the ladder."""
         return o.get("cause") == "radio" and self.eff["on_wedge"] in ("radio", "reboot")
 
+    @staticmethod
+    def _pass_lighter(o):
+        """Reconnecting and restarting can't mend a failed radio: neither is taken for one."""
+        lighter = [s for s in ("reconnect", "restart") if s not in o["done"]]
+        o["done"] += lighter
+        o["skipped"] += lighter
+        o["next_reconnect"] = None
+
     def _repair(self, now, obs):
         eff, o = self.eff, self.outage
         o["broken"] = not obs["link"] or obs.get("gateway") is False
@@ -1276,10 +1288,7 @@ class Watch:
         # level reaches it; with "reboot", a reboot when it is still not back RADIO_WAIT after that.
         # Beyond the level, or held, it waits or stalls, saying why.
         if self._radio_first(o) and "radio" not in o["done"]:
-            for s in ("reconnect", "restart"):
-                if s not in o["done"]:
-                    o["done"].append(s)
-                    o["skipped"].append(s)
+            self._pass_lighter(o)
             if "radio" in eff["steps"] and "radio" in can:
                 why = self._held(now, obs, "radio")
                 if not why:
@@ -1473,7 +1482,7 @@ class Watch:
         done (so it can come due again), a reboot not counted against the day's, and a radio reset's time put back."""
         o = self.outage
         if o:
-            if step in o["done"]:
+            if step in o["done"] and o.pop("had", None) != step:
                 o["done"].remove(step)
             if step == "radio" and "radio_was" in o:
                 o["radio_tried"], o["radio_n"] = o.pop("radio_was")
@@ -1567,6 +1576,7 @@ class Watch:
             and s not in skip
             and s in allowed
         ]
+        ladder = list(rest)
         if o["next_reconnect"] and eff["repeat"] and "reconnect" in self.can and not skip:
             rest.append((o["next_reconnect"], "reconnect"))
         again = self._radio_due(o)
@@ -1583,7 +1593,9 @@ class Watch:
             rest.append((o["radio_at"] + RADIO_WAIT, "reboot"))
         if not rest:
             return None
-        at, step = min(rest, key=lambda r: (r[0], STEPS.index(r[1])))  # due together: the lighter first, as _repair
+        at, step = min(rest, key=lambda r: (r[0], STEPS.index(r[1])))
+        if (at, step) in ladder:  # of the ladder's steps due by then, _repair takes the heaviest
+            step = max((s for t, s in ladder if t <= max(at, now)), key=STEPS.index)
         return {"step": step, "label": self.labels[step], "at": max(at, now)}
 
     def stall(self, now):
@@ -1638,8 +1650,10 @@ class Watch:
             return [], why
         if step == "reboot":
             self.reboots.append(now)
-        if self.outage and step not in self.outage["done"]:
-            self.outage["done"].append(step)
+        if self.outage:
+            self.outage["had"] = step if step in self.outage["done"] else None  # what hold_taken goes back to
+            if step not in self.outage["done"]:
+                self.outage["done"].append(step)
         if self.outage and step == "radio":
             o = self.outage
             self._radio_taken(o, now)
@@ -1648,10 +1662,7 @@ class Watch:
                 # and where it says to reset at once, the lighter steps are passed over.
                 o["radio_at_was"], o["radio_at"] = o.get("radio_at"), now
                 if self._radio_first(o):
-                    lighter = [s for s in ("reconnect", "restart") if s not in o["done"]]
-                    o["done"] += lighter
-                    o["skipped"] += lighter
-                    o["next_reconnect"] = None
+                    self._pass_lighter(o)
         self.log(now, "repair", f"{self.labels[step].capitalize()}, asked on /admin.", step, "hand")
         return [step], None
 

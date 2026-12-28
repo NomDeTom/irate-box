@@ -2126,6 +2126,38 @@ for t in range(0, 3600, 60):
         wrong.append((t, said["step"], took))
 check("joining fails, on_wedge reboot: the page's next step is the one taken", not wrong, wrong)
 
+# The radio fails, comes back without the network, and fails again: no restart of the network, and the reboot counts from
+# the reset after the second failure.
+w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "reboot"})))
+a = []
+for t in range(0, 1500, 60):
+    a += [(t, x) for x in w.tick(t, down | {"cause": "join" if 240 <= t < 360 else "radio"})]
+check(
+    "a radio that fails, comes back and fails again: reset, reconnect, reset, reboot, and no restart",
+    a == [(120, "radio"), (240, "reconnect"), (720, "radio"), (900, "reboot")],
+    a,
+)
+
+# A reset by hand held at the last moment, after the box's own reset: that one still counts.
+w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "reboot"})))
+a = [(t, x) for t in range(0, 240, 60) for x in w.tick(t, down | {"cause": "radio"})]
+w.by_hand(200, down | {"cause": "radio"}, "radio")
+w.hold_taken(200, "radio", "the driver is resetting it itself")
+a += [(t, x) for t in range(240, 600, 60) for x in w.tick(t, down | {"cause": "radio"})]
+check("a reset by hand that was held: the box's own reset still counts", a == [(120, "radio"), (300, "reboot")], a)
+
+# Several of the ladder's steps due at one check: the page names the one taken.
+w = U.Watch(
+    U.effective(U.validate({"pace": "steady", "overrides": {"steps": {"reconnect": 10, "restart": 60, "radio": 60}}}))
+)
+wrong = []
+for t in range(0, 600, 30):
+    said = w.next_step(t)
+    took = w.tick(t, down | {"cause": None})
+    if took and said and {"pin": "reconnect"}.get(took[0], took[0]) != said["step"]:
+        wrong.append((t, said["step"], took))
+check("two steps due together: the page's next step is the one taken", not wrong, wrong)
+
 # A cable pulled out and put back starts afresh: its adapter's earlier resets do not put off the next.
 w = U.Watch(
     U.effective(U.validate({"pace": "steady", "reach": "radio", "on_wedge": "radio"})),
