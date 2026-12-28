@@ -1772,6 +1772,8 @@ try:
         (said, cable.profile, _pin_calls),
     )
     check("  nor is it offered: a link that is not WiFi", "pin" not in U.repairs_for("networkmanager", "lo"))
+    gone = [U.repairs_for("networkmanager", "gone0", seen) for seen in (None, {"driver": "r8152"})]
+    check("  nor is it for one that has gone", not any("pin" in can for can in gone), gone)
     _pin_reset(
         saved=[{"uuid": "uuid-other", "iface": "wlan1", "ssid": "SKYTB1H1"}], scan=_scan_rows(("04:95:E6:72:B6:D1", 89))
     )
