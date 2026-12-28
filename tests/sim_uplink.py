@@ -1761,6 +1761,35 @@ try:
         (said, _pin_calls),
     )
 
+    _pin_reset(saved=[{"uuid": "uuid-home", "ssid": "SKYTB1H1"}], scan=_scan_rows(("04:95:E6:72:B6:D1", 89)))
+    cable = U.Actor("eth0", "networkmanager", kind="ethernet")
+    said = _pin_call(cable)
+    check(
+        "a cable asked to lock: a plain reconnect of its own, never with the WiFi's saved profile",
+        cable.profile is None
+        and not any("uuid-home" in c for c in _pin_calls)
+        and any(c[-3:] == ("dev", "connect", "eth0") for c in _pin_calls),
+        (said, cable.profile, _pin_calls),
+    )
+    _pin_reset(
+        saved=[{"uuid": "uuid-other", "iface": "wlan1", "ssid": "SKYTB1H1"}], scan=_scan_rows(("04:95:E6:72:B6:D1", 89))
+    )
+    said = _pin_call(_pin_actor())
+    check(
+        "the only saved profile belongs to another radio: not used",
+        not any("up" in c and "uuid-other" in c for c in _pin_calls) and "plain reconnect" in said,
+        (said, _pin_calls),
+    )
+    _pin_reset(scan=_scan_rows(("04:95:E6:72:B6:D1", 89)))
+    U.run = lambda *cmd, **k: (4, "Error: Connection activation failed.") if "ap" in cmd else _pin_run(*cmd, **k)
+    said = _pin_call(_pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"}))
+    U.run = _pin_run
+    check(
+        "a lock that NetworkManager refuses is not reported as locked",
+        said.startswith("could not lock to 04:95:E6:72:B6:D1: Error") and "locked to" not in said,
+        said,
+    )
+
     w = U.Watch(U.effective(C("standard", 3)))
     acts = []
     for t in range(0, 240, 60):

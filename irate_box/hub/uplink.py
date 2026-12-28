@@ -1946,8 +1946,8 @@ def _nothing_done(result):
 
 
 def saved_wifi_profile(iface):
-    """The one saved WiFi profile for iface, or the only WiFi profile: its {uuid, ssid}, or None when
-    there are several and none is bound to the interface."""
+    """The one saved WiFi profile for iface, or the only WiFi profile if it is bound to no other: its
+    {uuid, ssid}, or None."""
     code, out = run("nmcli", "-t", "-f", "UUID,TYPE", "con", "show")
     if code != 0:
         return None
@@ -1975,7 +1975,7 @@ def saved_wifi_profile(iface):
     bound = [p for p in found if p.get("iface") == iface]
     if len(bound) == 1:
         return bound[0]
-    if len(found) == 1:
+    if len(found) == 1 and not found[0]["iface"]:
         return found[0]
     return None
 
@@ -2153,6 +2153,8 @@ class Actor:
         if self.dry:
             return "(dry run: would lock to the strongest access point)"
         i = self.iface
+        if self.kind != "wifi":
+            return self._reconnect()  # a cable has no access point, and the WiFi's saved profile is not its own
         now = time.time() if now is None else now
         active = nm_connection(i)
         if active and active.get("ssid"):
@@ -2200,7 +2202,7 @@ class Actor:
         bssid = choice["bssid"]
         # For this connection only: the profile is not changed, and the next reconnect is free again.
         code, out = run("nmcli", "-w", "45", "con", "up", "uuid", profile["uuid"], "ifname", i, "ap", bssid, timeout=60)
-        return f"locked to {bssid}" + ("" if code == 0 else f": {out}")
+        return f"locked to {bssid}" if code == 0 else f"could not lock to {bssid}: {out}"
 
 
 # --- the loop ----------------------------------------------------------------------------------
