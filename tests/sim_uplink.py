@@ -475,10 +475,11 @@ def wedged_night(e, on_wedge, guests=0):
 a, w = wedged_night("persistent", "radio")
 check(
     "on_wedge radio, the level reaching it: straight to the radio reset when the evidence comes (not restart at 6 min, radio at 16)",
-    a == [(60, "reconnect"), (240, "pin"), (300, "radio")]
+    a[:3] == [(60, "reconnect"), (240, "pin"), (300, "radio")]
     and any("can't mend a failed radio" in e["text"] for e in w.events),
     a,
 )
+check("  still failed: reset again 10 min after that, then 30", a[3:] == [(900, "radio"), (2700, "radio")], a)
 a, w = wedged_night("persistent", "ladder")
 check(
     "on_wedge ladder (the default): the ladder as set, the evidence said once",
@@ -1987,6 +1988,84 @@ finally:
         _real_uptime,
     )
 
+
+# 7e. The radio reset more than once in an outage, and for a network's fault that may be the driver's.
+def long_down(cause, hours=6, up_at=(), labels=None, each=60, **kw):
+    """Down for one cause, all repairs possible; the link up and answering at the checks in up_at."""
+    w = U.Watch(U.effective(U.validate({"pace": "steady", "sensitivity": 3, **kw})), labels=labels)
+    acts = []
+    for t in range(0, hours * 3600, each):
+        ok = t in up_at
+        obs = {"link": ok or cause == "gateway", "gateway": True if ok else False if cause == "gateway" else None}
+        obs |= {"drops": [], "guests": 0, "busy": None, "uptime": 1e9, "can": ALL}
+        acts += [(t, x) for x in w.tick(t, obs | {"cause": None if ok else cause})]
+    return acts, w
+
+
+def radios(acts):
+    return [t for t, x in acts if x == "radio"]
+
+
+a, w = long_down("radio", reach="radio", on_wedge="radio")
+gaps = [y - x for x, y in zip(radios(a), radios(a)[1:], strict=False)]
+check(
+    "a failed radio that stays failed, the reach a radio reset: again after 10 min, 30 min, then every hour",
+    gaps[:5] == [600, 1800, 3600, 3600, 3600] and "stalled" not in [e["kind"] for e in w.events],
+    (radios(a), gaps),
+)
+a, w = long_down("radio", hours=5, reach="radio")
+check(
+    "  on the ladder (the default): the first in its turn (20 min), then the same",
+    radios(a)[:3] == [1320, 1920, 3720],
+    a,
+)
+w.tick(5 * 3600, {"link": False, "gateway": None, "can": ALL, "cause": "radio", "guests": 1})
+check("  the next one is on the page", w.next_step(5 * 3600)["step"] == "radio", w.next_step(5 * 3600))
+for cause in ("join", "gateway"):
+    a, w = long_down(cause, on_wedge="reboot")
+    check(
+        f"the network's fault ({cause}), on_wedge reboot: a radio reset after 10 min, at most one an hour, never a reboot",
+        radios(a)
+        and radios(a)[0] >= 600
+        and all(y - x == 3600 for x, y in zip(radios(a), radios(a)[1:], strict=False))
+        and "reboot" not in [x for _, x in a]
+        and a[0][1] == "reconnect",
+        a,
+    )
+    check("  said: a failing driver can look like that", any("failing driver" in e["text"] for e in w.events))
+    for other in ("ladder", "radio"):
+        a, w = long_down(cause, on_wedge=other)
+        check(f"  on_wedge {other}: reconnects only, as before", a and not radios(a), a)
+    a, w = long_down(cause, on_wedge="reboot", reach="restart")
+    check("  the reach below a radio reset: none", a and not radios(a), a)
+    a, w = long_down(cause, on_wedge="reboot", give_up="hour", hours=8)
+    check("  given up after an hour: no more", len(radios(a)) == 1, a)
+a, w = long_down("absent", on_wedge="reboot")
+check("the network out of range: never a radio reset, on_wedge reboot or not", a and not radios(a), a)
+a, w = long_down("gateway", on_wedge="reboot", labels={"radio": "reset the adapter"})
+check("a cable whose gateway is silent: its adapter is not reset for it", a and not radios(a), a)
+a, w = long_down("join", hours=1, up_at=range(420, 3600, 480), on_wedge="reboot")
+check("joining fails, but never for 10 min on end: no radio reset", not radios(a), a)
+w = U.Watch(U.effective(U.validate({"pace": "steady", "on_wedge": "reboot"})))
+down = {"link": False, "gateway": None, "drops": [], "can": ALL, "uptime": 1e9, "cause": "join"}
+a = [(t, x) for t in range(0, 1800, 60) for x in w.tick(t, down | {"guests": 1})]
+check(
+    "guests on the hotspot: the reset waits, said once",
+    not radios(a) and sum(e["kind"] == "held" for e in w.events) == 1,
+    [e["text"] for e in w.events],
+)
+a = [(t, x) for t in range(1800, 1860, 60) for x in w.tick(t, down | {"guests": 0})]
+check("  and comes once they have gone", radios(a) == [1800], a)
+w.hold_taken(1800, "radio", "the driver is resetting it itself")
+a = [(t, x) for t in range(1860, 1920, 60) for x in w.tick(t, down)]
+check("  held as it was about to be taken: due again, not an hour later", radios(a) == [1860], a)
+a = [(t, x) for t in range(1920, 2700, 60) for x in w.tick(t, down | {"cause": "radio"})]
+check(
+    "  then the radio is seen to have failed: reset 10 min on, and a reboot 3 min after that",
+    a == [(2460, "radio"), (2640, "reboot")],
+    a,
+)
+
 # Tonight's ladder (lyra-tft, 2026-11-30): down 03:10:05, the radio wedged at 03:11:20, the radio step at
 # 03:12:59 once the driver's own 90 s was over, and then the box stayed gone. With the reboot step possible for
 # a radio that has gone, it comes RADIO_WAIT after the radio reset instead of a stall and a skip hours later.
@@ -2012,9 +2091,10 @@ for t in (0, 60, 75, 120, 174, 180, 240, 300, 354, 360, 600, 1200, 1800, 3600, 3
     acts += [(t, x) for x in w.tick(t, obs)]
 check(
     "tonight's ladder (down 0, wedged 75, radio 174): the reboot comes 3 minutes after the radio reset, not a stall and a skip",
-    acts == [(174, "radio"), (354, "reboot")],
+    acts[:2] == [(174, "radio"), (354, "reboot")],
     acts,
 )
+check("  the reboot not helping either: the radio is reset again", acts[2:] == [(1200, "radio"), (3600, "radio")], acts)
 check(
     "  and it no longer stalls or skips the reboot it could not reach",
     not any(e["kind"] in ("stalled", "skip") and e["at"] < 360 for e in w.events),

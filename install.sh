@@ -168,7 +168,7 @@ The installer keeps user data and the administrator password.
                         reach watch, reconnect, restart, radio or reboot (default).
                         sensitivity 1-20 missed checks within the window of the pace (default 3).
                         guests protect (default) or ignore.
-                        on_wedge ladder (default) or radio.
+                        on_wedge ladder (default), radio or reboot.
                         Example: --uplink pace=steady,reach=radio.
                         The installer still reads the old single level, for example standard,strict.
                         The policy lives in /etc/hub/uplink.json, not in the install options.
