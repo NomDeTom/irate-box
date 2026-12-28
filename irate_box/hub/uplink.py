@@ -944,6 +944,7 @@ class Watch:
         self.pause_until = 0.0
         self.owner_off = False
         self.can = set()  # the repairs possible at the last look, for next_step() and stall()
+        self.seen = {}  # the last look itself, for what next_step() must know is held
         self.ladder = []  # the ladder's events since serve() last took them (Ladder.add)
         self.shared = []  # every event since serve() last wrote them to the watchers' record (watchlog)
         # Outages close together are one episode: {since, outages,
@@ -975,6 +976,7 @@ class Watch:
         an outage; up but dropping, "flapping", on the ladder until the misses fall below the line."""
         eff = self.eff
         self.can = set(obs.get("can", ()))
+        self.seen = obs
         if obs.get("owner_off") and not obs["link"]:
             if not self.owner_off:
                 self.owner_off = True
@@ -1143,7 +1145,9 @@ class Watch:
                 o["done"] = [s for s in o["done"] if s not in o["skipped"]]
                 o["skipped"] = []
             if o.get("cause") == "radio":
-                o.pop("radio_at", None)  # it came back: a reboot for a radio that stays away counts from its next reset
+                # It came back: a reboot for a radio that stays away counts from its next reset.
+                o.pop("radio_at", None)
+                o.pop("radio_at_was", None)
             o["cause"] = cause
             if self._radio_first(o) and "radio" in o["done"]:
                 self._pass_lighter(o)  # failed again: as at its first failure
@@ -1240,6 +1244,7 @@ class Watch:
         lighter = [s for s in ("reconnect", "restart") if s not in o["done"]]
         o["done"] += lighter
         o["skipped"] += lighter
+        o["for_radio"] = [*o.get("for_radio", ()), *lighter]
         o["next_reconnect"] = None
 
     def _repair(self, now, obs):
@@ -1250,6 +1255,12 @@ class Watch:
             o["wedged"] = wedged
             self.log(now, "wedged", f"The radio's driver looks wedged: {wedged}.")
         cause = self._cause(now, obs)
+        if o.get("for_radio") and not self._radio_first(o):
+            # No longer a failed radio to reset at once (the owner may have changed that setting): the lighter steps
+            # passed over for it, and not taken by hand since, are due again.
+            again = [s for s in o.pop("for_radio") if s in o["skipped"]]
+            o["done"] = [s for s in o["done"] if s not in again]
+            o["skipped"] = [s for s in o["skipped"] if s not in again]
         own = obs.get("driver_reset")
         if own is not None:
             # The driver reset its device itself (its firmware stopped answering): left to it, as a
@@ -1576,12 +1587,14 @@ class Watch:
             and s not in skip
             and s in allowed
         ]
-        ladder = list(rest)
+        # With several due together, _repair takes them in this order: a reboot for a radio still away, the heaviest of
+        # the ladder's steps, a reset of the radio again, a reconnect again.
+        rest = [(at, s, 1) for at, s in rest]
         if o["next_reconnect"] and eff["repeat"] and "reconnect" in self.can and not skip:
-            rest.append((o["next_reconnect"], "reconnect"))
+            rest.append((o["next_reconnect"], "reconnect", 3))
         again = self._radio_due(o)
         if again is not None:
-            rest.append((again, "radio"))
+            rest.append((again, "radio", 2))
         if (
             eff["on_wedge"] == "reboot"
             and o.get("cause") == "radio"
@@ -1590,13 +1603,14 @@ class Watch:
             and "reboot" in eff["steps"]
             and "reboot" in self.can
         ):
-            rest.append((o["radio_at"] + RADIO_WAIT, "reboot"))
+            rest.append((o["radio_at"] + RADIO_WAIT, "reboot", 0))
         if not rest:
             return None
-        at, step = min(rest, key=lambda r: (r[0], STEPS.index(r[1])))
-        if (at, step) in ladder:  # of the ladder's steps due by then, _repair takes the heaviest
-            step = max((s for t, s in ladder if t <= max(at, now)), key=STEPS.index)
-        return {"step": step, "label": self.labels[step], "at": max(at, now)}
+        at = max(now, min(r[0] for r in rest))
+        due = [r for r in rest if r[0] <= at]
+        due = [r for r in due if not self._held(at, self.seen, r[1])] or due  # a held step lets the others past
+        step = min(due, key=lambda r: (r[2], -STEPS.index(r[1])))[1]
+        return {"step": step, "label": self.labels[step], "at": at}
 
     def stall(self, now):
         """On the ladder, with nothing left that the level allows and the box can
@@ -1654,6 +1668,7 @@ class Watch:
             self.outage["had"] = step if step in self.outage["done"] else None  # what hold_taken goes back to
             if step not in self.outage["done"]:
                 self.outage["done"].append(step)
+            self.outage["for_radio"] = [s for s in self.outage.get("for_radio", ()) if s != step]  # taken after all
         if self.outage and step == "radio":
             o = self.outage
             self._radio_taken(o, now)

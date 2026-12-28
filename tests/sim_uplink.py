@@ -2372,6 +2372,73 @@ else:
     check("the reboot step's hardware and soft methods", False, "no reboot_box")
 
 
+# 7f. Times and passed-over steps that must not outlive the failed radio they were for, and the page's next step.
+def lost(cause, **kw):
+    seen = {"link": False, "gateway": None, "drops": [], "guests": 0, "busy": None, "uptime": 1e9, "can": ALL}
+    return seen | {"cause": cause} | kw
+
+
+w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "reboot"})))
+for t in range(0, 660, 20):
+    w.tick(t, lost("radio", busy="a build"))
+w.tick(660, lost("join", busy="a build"))
+last = w.outage["radio_tried"]
+w.by_hand(680, lost("join", busy="a build"), "radio")
+w.hold_taken(680, "radio", "the driver reset it itself")
+acts = w.tick(700, lost("radio"))
+check(
+    "a held reset by hand after the radio came back: no reboot counted from an older reset",
+    last == 640 and "reboot" not in acts and not w.outage.get("radio_at"),
+    (last, acts, w.outage),
+)
+
+for reach, want in (("reboot", {"restart"}), ("reconnect", {"reconnect"})):
+    w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": reach, "on_wedge": "radio"})))
+    for t in range(0, 200, 20):
+        w.tick(t, lost("radio"))
+    passed = set(w.outage["skipped"])
+    w.eff = U.effective(U.validate({"pace": "steady", "reach": reach, "on_wedge": "ladder"}))
+    acts = [x for t in range(200, 720, 20) for x in w.tick(t, lost("radio"))]
+    check(
+        f"a failed radio set back to the normal steps in an outage, reach {reach}: the passed-over steps are taken",
+        passed == {"reconnect", "restart"} and want <= set(acts),
+        (passed, acts),
+    )
+
+w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "radio"})))
+for t in range(0, 200, 20):
+    w.tick(t, lost("radio"))
+w.by_hand(200, lost("radio"), "reconnect")
+w.eff = U.effective(U.validate({"pace": "steady", "reach": "reconnect", "on_wedge": "ladder"}))
+acts = [x for t in range(220, 640, 20) for x in w.tick(t, lost("radio"))]
+check("  but not one taken by hand meanwhile", acts == [], acts)
+
+together = {"steps": {"reconnect": 10, "restart": 60, "radio": 60}}
+w = U.Watch(U.effective(U.validate({"pace": "steady", "overrides": together})))
+full = lost(None, guests=2)
+told = []
+for t in range(0, 180, 30):
+    nxt = w.next_step(t)
+    told += [(t, nxt and nxt["step"], x) for x in w.tick(t, full)]
+check(
+    "the page's next step is not the one a guest holds while a lighter one is due",
+    "restart" in [x for _t, _a, x in told] and all(a == b for _t, a, b in told if a),
+    told,
+)
+
+later = {"steps": {"reconnect": 60, "restart": 1900, "radio": 9000}}
+w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "reboot", "overrides": later})))
+told = []
+for t in range(0, 2400, 120):
+    nxt = w.next_step(t)
+    told += [(t, nxt and nxt["step"], x) for x in w.tick(t, lost("join", hold_until=2000))]
+check(
+    "a radio reset on suspicion and a restart due together: the page names the restart, as taken",
+    ("restart" in [x for _t, _a, x in told]) and all(a == b for _t, a, b in told if a),
+    told,
+)
+
+
 # A radio reset by the watchdog teaches the capability record: back within RADIO_WAIT, or not.
 
 from irate_box.root import radiocaps as RC
