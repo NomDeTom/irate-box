@@ -164,7 +164,7 @@ The installer keeps user data and the administrator password.
                         The Security page can undo it, and uninstall.sh starts the service again.
   --uplink K=V[,K=V]    set the network recovery policy, how far the box goes to stay on its
                         network (uplink.py). These keys and values are valid:
-                        pace gentle (default), steady, brisk or urgent.
+                        pace gentle, steady (default), brisk or urgent.
                         reach watch, reconnect, restart, radio or reboot (default).
                         sensitivity 1-20 missed checks within the window of the pace (default 3).
                         guests protect (default) or ignore.
@@ -3323,7 +3323,7 @@ fi
 say "Looking at the network"
 "$CODE/irate-box" netinv --write "$STATE/control/netinv.json" >/dev/null 2>&1 || notice "The installer could not scan the network. The Network page in the administration pages can scan again."
 if [ -n "$UPLINK" ] || [ ! -f "$ETC/uplink.json" ]; then
-	IFS=, read -r -a up <<<"${UPLINK:-pace=gentle,reach=reboot,sensitivity=3}"
+	IFS=, read -r -a up <<<"${UPLINK:-pace=steady,reach=reboot,sensitivity=3}"
 	HUB_ETC_DIR="$ETC" "$CODE/irate-box" uplink set "${up[@]}" >/dev/null || problem "--uplink $UPLINK: not taken (uplink.py set)"
 fi
 # A clock module on I2C: found and set up if there is exactly one (rtc.py auto), kept if set up

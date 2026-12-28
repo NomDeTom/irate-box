@@ -58,11 +58,11 @@ def outage(e, sens, dur, link=False, guests=0, busy=None, uptime=1e9, can=NO_PIN
     return acts, w
 
 
-# 1. On the ladder after `sensitivity` misses (3 here, every 5 s: at 10 s); then each step at its pace's time.
+# 1. On the ladder after `sensitivity` misses (3 here, every 5 s: at 10 s); each step at its pace's time from the drop.
 a, w = outage("patient", 3, 3600)
 check(
-    "sensitivity 3: on the ladder at the third miss; gentle's reconnect 5 min after (10 + 300 s)",
-    a[0] == (310, "reconnect"),
+    "sensitivity 3: on the ladder at the third miss; gentle's reconnect 5 min after the drop, not after the misses",
+    a[0] == (300, "reconnect"),
     a[:3],
 )
 check("reach reconnect: only reconnects", {x for _, x in a} == {"reconnect"}, a)
@@ -70,37 +70,91 @@ gaps = [a[i + 1][0] - a[i][0] for i in range(len(a) - 1)]
 check("gentle: reconnects back off 900→1800→…", gaps[:2] == [900, 1800], gaps)
 a, w = outage("gentle/reboot", 3, 8000)
 check(
-    "gentle pace, reach reboot (the defaults): restart at +30 min, radio +60, reboot +120 from going on the ladder",
-    [x for x in a if x[1] != "reconnect"] == [(1810, "restart"), (3610, "radio"), (7210, "reboot")],
+    "gentle pace, reach reboot: restart 30 min after the drop, radio 60, reboot 120",
+    [x for x in a if x[1] != "reconnect"] == [(1800, "restart"), (3600, "radio"), (7200, "reboot")],
     [x for x in a if x[1] != "reconnect"],
 )
 check(
-    "the defaults are the gentlest pace, the highest reach and 3 missed checks",
-    U.DEFAULT["pace"] == "gentle"
+    "the defaults are the steady pace and retry, the highest reach and 3 missed checks",
+    U.DEFAULT["pace"] == "steady"
+    and U.DEFAULT["retry"] == "steady"
     and U.DEFAULT["reach"] == "reboot"
     and U.DEFAULT["sensitivity"] == 3
     and U.load_settings()["reach"] == "reboot",
 )
 a, w = outage("standard", 3, 3600)
-check("steady pace: reconnect at 10+60, restart at 10+600", a[0] == (70, "reconnect") and (610, "restart") in a, a)
+check(
+    "steady pace: reconnect a minute after the drop, restart at 10",
+    a[0] == (60, "reconnect") and (600, "restart") in a,
+    a,
+)
 check("reach restart: no radio/reboot", not ({"radio", "reboot"} & {x for _, x in a}), a)
 a, w = outage("persistent", 3, 3600)
 check(
     "brisk: reconnect at once, restart at +5 min, radio +15",
-    a[0] == (10, "reconnect") and (310, "restart") in a and (910, "radio") in a,
+    a[0] == (10, "reconnect") and (300, "restart") in a and (900, "radio") in a,
     a,
 )
 a, w = outage("stubborn", 3, 7200)
-check("urgent: reboot at +30 min", (1810, "reboot") in a, [x for x in a if x[1] != "reconnect"])
+check(
+    "urgent: reboot at +30 min",
+    (1800, "reboot") in a,
+    [x for x in a if x[1] != "reconnect"],
+)
 
 # 2. Sensitivity: the number of misses, within the pace's window.
 a, w = outage("standard", 1, 600, link=True, step=30)
 check("sensitivity 1: the first missed check puts it on the ladder", a[0] == (60, "reconnect"), a[:2])
 a, w = outage("standard", 5, 1200, link=True, step=60)
 check(
-    "sensitivity 5, a check a minute: on the ladder at the fifth miss (4 min), the reconnect a minute later",
-    a[0] == (300, "reconnect"),
+    "sensitivity 5, a check a minute: on the ladder at the fifth miss (4 min), the reconnect at once, as its minute is over",
+    a[0] == (240, "reconnect"),
     a[:2],
+)
+
+
+# The steps' times count from when the link dropped, however long the misses take to add up.
+def dropped(e, sens, looks, over=None):
+    """looks: [(t, link, drops)]; returns what is done, when."""
+    w = U.Watch(U.effective(C(e, sens, over)))
+    return [(t, x) for t, up, d in looks for x in w.tick(t, {"link": up, "drops": d, "can": NO_PIN, "uptime": 1e9})], w
+
+
+late = [(1000 + t, False, [990] if t == 0 else []) for t in range(0, 1200, 10)]
+a, w = dropped("standard", 3, late)
+check(
+    "counted from the drop, not the first failed check after it",
+    a[0] == (1050, "reconnect") and (1590, "restart") in a,
+    a,
+)
+a, w = dropped("standard", 3, [(1000, False, [700, 995]), *late[1:]])
+check(
+    "  an earlier drop that had come back is not where it counts from",
+    a[0] == (1060, "reconnect"),
+    a,
+)
+# NetworkManager joins and is dropped again a few times before it gives up: each a drop, none seen up by a check.
+a, w = dropped("standard", 3, [(1000, False, []), (1010, False, [1000, 1004, 1008]), *late[2:]])
+check(
+    "  short joins between two failed checks don't start it afresh",
+    a[0] == (1060, "reconnect"),
+    a,
+)
+a, w = dropped(
+    "standard",
+    3,
+    [
+        (1000, False, []),
+        (1010, True, []),
+        *[(1020 + t, False, []) for t in range(0, 300, 10)],
+    ],
+)
+check("  a check that finds it up does", a[0] == (1080, "reconnect"), a)
+a, w = dropped("standard", 15, [(t, False, []) for t in range(0, 1200, 60)], over={"window": 1800})
+check(
+    "a high sensitivity uses up the restart's time (14 min): the reconnect still comes first, the restart a check later",
+    a[:2] == [(840, "reconnect"), (900, "restart")],
+    a,
 )
 w = U.Watch(U.effective(C("standard", 3)))
 for t, ok in [(0, False), (60, False), (120, True)]:
@@ -135,15 +189,16 @@ check("sensitivity as a number, from a form's string too", U.validate({"sensitiv
 
 
 # 3. Flapping: drops between checks are misses; past the line the link is on the ladder while it flaps.
-def flap(sens=3, can=ALL, hold=0, n=10, every=60, reach="standard"):
-    w = U.Watch(U.effective(C(reach, sens)))
+def flap(sens=3, can=ALL, hold=0, n=10, every=60, reach="standard", evidence=None, **kw):
+    w = U.Watch(U.effective(C(reach, sens, **kw)))
     acts = []
     for i in range(n):
         acts += [
             (i, a)
             for a in w.tick(
                 1000 + i * every,
-                {"link": True, "gateway": True, "drops": [1000 + i * every - 1], "can": can, "hold_until": hold},
+                {"link": True, "gateway": True, "drops": [1000 + i * every - 1], "can": can, "hold_until": hold}
+                | ({"wedged": evidence} if evidence and i >= 5 else {}),
             )
         ]
     return acts, w
@@ -210,7 +265,11 @@ check(
 
 # 5. Overrides
 a, w = outage("persistent", 3, 3600, over={"steps": {"restart": 120, "radio": 300}, "repeat": 0})
-check("custom: restart 120, radio 300, no repeats", a == [(10, "reconnect"), (130, "restart"), (310, "radio")], a)
+check(
+    "custom: restart 120, radio 300, no repeats",
+    a == [(10, "reconnect"), (120, "restart"), (300, "radio")],
+    a,
+)
 a, w = outage("standard", 3, 3600, over={"steps": {"radio": 300}})
 check("custom: a step's time set beyond the reach stays beyond it", "radio" not in {x for _, x in a}, a)
 a, w = outage("stubborn", 3, 7200, over={"steps": {"reboot": None}})
@@ -256,11 +315,11 @@ def night(e="standard", sens=3, over=None, step=30, hours=5):
 
 a, w = night()
 # Was a reconnect at 1.0, 4.5 and 12.0 min (the ladder starting afresh each outage; the third wedged the
-# firmware). Now: on the ladder at the third missed check (1 min), one reconnect, nothing on the quick
+# firmware). Now: on the ladder at the third missed check (1 min), one reconnect then, nothing on the quick
 # relapse, the restart when its time from the episode's start comes.
 check(
-    "night: one reconnect in the episode (on the second outage: the first was back before its minute), then the restart when due",
-    a[:2] == [(270, "reconnect"), (720, "restart")] and [x for _, x in a].count("reconnect") == 1,
+    "night: one reconnect in the episode (a minute into the first outage), then the restart when due",
+    a[:2] == [(60, "reconnect"), (720, "restart")] and [x for _, x in a].count("reconnect") == 1,
     a[:5],
 )
 check(
@@ -292,9 +351,9 @@ check(
 )
 a, w = night("gentle/reboot")
 check(
-    "night with the defaults (gentle, reach reboot, 3 misses): the two short outages back before gentle's 5 minutes, one reconnect"
-    " at 12 min, the restart skipped (NM gone), the radio reset at 61 min, a reboot at 121 if that fails: not 5 hours stalled",
-    a == [(720, "reconnect"), (3660, "radio"), (7260, "reboot")]
+    "night with the gentle pace (reach reboot, 3 misses): the two short outages back before gentle's 5 minutes, one reconnect"
+    " at 12 min, the restart skipped (NM gone), the radio reset at 60 min, a reboot at 120 if that fails: not 5 hours stalled",
+    a == [(720, "reconnect"), (3600, "radio"), (7200, "reboot")]
     and any(e["text"] == "Cannot restart the network service here; skipped." for e in w.events),
     a,
 )
@@ -411,12 +470,37 @@ check(
 a1, _ = outage("standard", 3, 3600)
 check(
     "episode: a single outage is as it was (reconnect, back-off, restart at +10 min)",
-    (610, "restart") in a1 and a1[0] == (70, "reconnect"),
+    (600, "restart") in a1 and a1[0] == (60, "reconnect"),
     a1[:3],
 )
-a, w = flap(reach="persistent", n=30, every=60)
+a, w = flap(reach="persistent", n=60, every=60)
 check(
-    "flapping on: climbs the ladder by the episode's times (brisk: restart at +5 min, radio at +15)",
+    "flapping with the gateway answering: one reconnect in an hour, and nothing heavier",
+    a == [(2, "pin")],
+    a,
+)
+check(
+    "  said once in plain words, and never as a stall: the link works",
+    sum("works but is unsteady" in e["text"] for e in w.events) == 1
+    and not any(e["kind"] == "stalled" for e in w.events)
+    and w.stall(1000 + 59 * 60) is None
+    and w.next_step(1000 + 59 * 60) is None,
+    [e["text"] for e in w.events],
+)
+looks = {"backend": "networkmanager", "can": ALL, "up": True, "gw": "192.0.2.1", "answers": True, "pinned": None}
+st = U._status(w, 1000 + 59 * 60, C("persistent", 3), "nonet0", obs={"guests": 0}, dry=True, **looks)
+check("  the page does not call it down", (st["state"], st["unsteady"]) == ("checking", True), st)
+a, w = flap(reach="persistent", n=30, every=60, evidence="scans keep failing as busy (32 in 2 minutes)")
+check(
+    "  flapping with evidence that the radio has failed: the ladder, as for any failed radio",
+    [x for _, x in a if x != "pin"][:2] == ["restart", "radio"],
+    a,
+)
+a, w = flap(reach="persistent", n=30, every=60, on_wedge="radio")
+check("  a failed radio set to be reset at once: still nothing heavier without evidence", a == [(2, "pin")], a)
+a, w = flap(reach="persistent", n=30, every=60, on_wedge="reboot")
+check(
+    "  the most aggressive choice for a radio (on_wedge: reboot): climbs by the episode's times (restart +5 min, radio +15)",
     [x for _, x in a if x != "pin"][:2] == ["restart", "radio"] and a[0][1] == "pin",
     a,
 )
@@ -483,7 +567,7 @@ check("  still failed: reset again 10 min after that, then 30", a[3:] == [(900, 
 a, w = wedged_night("persistent", "ladder")
 check(
     "on_wedge ladder (the default): the ladder as set, the evidence said once",
-    (360, "restart") in a and (960, "radio") in a and sum(e["kind"] == "wedged" for e in w.events) == 1,
+    (300, "restart") in a and (900, "radio") in a and sum(e["kind"] == "wedged" for e in w.events) == 1,
     a,
 )
 a, w = wedged_night("standard", "radio")
@@ -678,11 +762,11 @@ check(
 a, w = shared(2, False)
 check(
     "  a hotspot on a radio of its own: the restart goes ahead (the radio reset is held)",
-    (320, "restart") in a and "radio" not in [x for _, x in a],
+    (300, "restart") in a and "radio" not in [x for _, x in a],
     a,
 )
 a, w = shared(0, True)
-check("  no guests: the restart goes ahead", (320, "restart") in a, a)
+check("  no guests: the restart goes ahead", (300, "restart") in a, a)
 a, w = shared(2, True, ignore=True)
 check("  guests ignored by the owner: everything goes ahead", {"restart", "radio"} <= {x for _, x in a}, a)
 v = U.validate(
@@ -1025,10 +1109,10 @@ check(
 check("  back on another network: not a roam, a miss", U.sort_drops(pairs, eff_i, False)[0] == [100.0, 300.0, 500.0])
 
 
-def roaming_night(ignore, every=300, hours=3, gw_fail_at=(), long_at=()):
+def roaming_night(ignore, every=300, hours=3, gw_fail_at=(), long_at=(), **kw):
     """A roam every `every` s (a 4 s blip), gentle pace, sensitivity 3; the gateway failing at the given checks;
     a 60 s loss of the link (no roam: past `blip`) ending at each check in long_at."""
-    eff = U.effective(C("gentle/reboot", ignore_roams=ignore))
+    eff = U.effective(C("gentle/reboot", ignore_roams=ignore, **kw))
     w = U.Watch(eff)
     acts = []
     for t in range(0, hours * 3600, 120):
@@ -1055,15 +1139,19 @@ check(
     a[:3],
 )
 check(
-    "  roams alone, the gateway answering: reconnects only, never a restart, a radio reset or a reboot (said once each)",
-    not any(x in ("restart", "radio", "reboot") for _, x in a)
-    and [e["step"] for e in w.events if e["kind"] == "held" and "every miss was a roam" in e["text"]]
+    "  roams alone, the gateway answering: one reconnect, never a restart, a radio reset or a reboot (said once each)",
+    [x for _, x in a] == ["pin"]
+    and [e["step"] for e in w.events if e["kind"] == "held" and "its gateway answers" in e["text"]]
     == ["restart", "radio", "reboot"],
     [(e["at"], e["text"]) for e in w.events if e["kind"] in ("repair", "held")],
 )
+a, w = roaming_night(False, on_wedge="reboot")
+check("  the same with on_wedge: reboot: roams alone are never the radio's fault", [x for _, x in a] == ["pin"], a)
 a, w = roaming_night(False, long_at=(1200, 1320, 1440))
+check("  real losses among the roams (60 s), the gateway answering: one reconnect", [x for _, x in a] == ["pin"], a)
+a, w = roaming_night(False, long_at=(1200, 1320, 1440), on_wedge="reboot")
 check(
-    "  roams with real losses of the link among them (60 s, past the blip): not roams alone, so it climbs as before",
+    "  the same with on_wedge: reboot: not roams alone, so it climbs",
     any(x in ("restart", "radio") for _, x in a),
     [x for _, x in a],
 )
@@ -1075,11 +1163,11 @@ check(
 )
 
 
-def ladder_replay(rows, tell_roams, start, end, step=120):
+def ladder_replay(rows, tell_roams, start, end, step=120, **kw):
     """lyra-bench's real roams (2026-11-09 20:00 to 03:30, its ladder record, BSSIDs replaced), its settings that
     night (gentle, reach reboot, sensitivity 3, roams counted), the gateway answering at every check (aic-monitor's
     minute checks all said ok). Each roam row with a duration was a drop and back."""
-    eff = U.effective(C("gentle/reboot"))
+    eff = U.effective(C("gentle/reboot", **kw))
     w = U.Watch(eff)
     blips = [(r["at"] - r["d"], r["at"]) for r in rows if r.get("k") == "roam" and r.get("d")]
     acts = []
@@ -1097,13 +1185,15 @@ _rows = [
     json.loads(ln)
     for ln in (Path(REPO) / "tests/fixtures/uplink-roams-lyra-bench-2026-11-09/ladder.jsonl").read_text().splitlines()
 ]
-a, w = ladder_replay(_rows, False, 1794254400, 1794262000)
+a, w = ladder_replay(_rows, False, 1794254400, 1794281400)
+check("lyra-bench's night replayed, no roam told apart: reconnects only", a and {x for _, x in a} == {"pin"}, a)
+a, w = ladder_replay(_rows, False, 1794254400, 1794262000, on_wedge="reboot")
 check(
-    "lyra-bench's night replayed as the watchdog saw it then: on the ladder for roams, a restart and a radio reset",
+    "  with on_wedge: reboot, as the watchdog saw it then: on the ladder for roams, a restart and a radio reset",
     "restart" in [x for _, x in a] and "radio" in [x for _, x in a],
     a,
 )
-a, w = ladder_replay(_rows, True, 1794254400, 1794281400)
+a, w = ladder_replay(_rows, True, 1794254400, 1794281400, on_wedge="reboot")
 check(
     "  with the roams told apart: the same night, locked reconnects only",
     a and all(x in ("pin", "reconnect") for _, x in a),
@@ -1548,6 +1638,275 @@ finally:
     U.netinv.active, U.netinv.ifupdown_ifaces, U.netinv.networkd_ifaces = _real_active, _real_ifup, _real_netd
     U.SYS_NET = _real_net
 
+# 10b. Locking to the strongest access point while the link is down (lyra-tft, 2026-12-17).
+from datetime import datetime as _dt
+
+_PIN_J = (Path(REPO) / "tests/fixtures/uplink-pin-lyra-tft-2026-12-17/journal.txt").read_text().splitlines()
+
+
+def _pin_ts(line):
+    return _dt.fromisoformat(line.split(None, 1)[0]).timestamp()
+
+
+_T_WRONG = next(_pin_ts(ln) for ln in _PIN_J if "reason=WRONG_KEY" in ln)
+_T_CONN = max(_pin_ts(ln) for ln in _PIN_J if "reason=CONN_FAILED" in ln)
+
+
+def _scan_rows(*rows):
+    return "\n".join(f"{b.replace(':', chr(92) + ':')}:SKYTB1H1:{sig}" for b, sig in rows)
+
+
+_pin_state = {}
+_pin_calls = []
+_real_shutil_which = U.shutil.which
+
+
+def _pin_run(*cmd, timeout=60):
+    _pin_calls.append(cmd)
+    if cmd[0] == "journalctl":
+        since = max([float(c.split("@", 1)[1]) for c in cmd if c.startswith("--since=@")] or [0])
+        return 0, "\n".join(ln for ln in _PIN_J if _pin_ts(ln) >= since)
+    if cmd[0] != "nmcli":
+        return 0, ""
+    joined = " ".join(cmd)
+    if "GENERAL.CONNECTION" in cmd:
+        active = _pin_state.get("active")
+        return 0, f"GENERAL.CONNECTION:{active['name']}" if active else "GENERAL.CONNECTION:--"
+    if "connection.interface-name" in joined:
+        target = cmd[-1]
+        for prof in _pin_state.get("saved", ()):
+            if target in (prof.get("uuid"), prof.get("name")):
+                return 0, f"{prof['uuid']}\n{prof.get('iface', '')}\n{prof['ssid']}"
+        return 0, ""
+    if "connection.uuid,802-11-wireless.ssid" in joined:
+        active = _pin_state.get("active")
+        return (0, f"{active['uuid']}\n{active['ssid']}") if active else (0, "")
+    if "UUID,TYPE" in cmd or ("-f" in cmd and "UUID,TYPE" in cmd):
+        return 0, "\n".join(f"{prof['uuid']}:802-11-wireless" for prof in _pin_state.get("saved", ()))
+    if "wifi" in cmd and "rescan" in cmd:
+        return 0, ""
+    if "wifi" in cmd and "list" in cmd:
+        return 0, _pin_state.get("scan", "")
+    if ("con" in cmd and "up" in cmd) or ("dev" in cmd and "connect" in cmd):
+        return 0, "Connection successfully activated"
+    return 0, ""
+
+
+def _pin_netrun(*cmd, timeout=15):
+    _pin_calls.append(cmd)
+    if cmd[:2] == ("iw", "dev"):
+        return _pin_state.get("iw", (127, "iw not found"))
+    return 0, ""
+
+
+def _pin_reset(**state):
+    _pin_calls.clear()
+    _pin_state.clear()
+    _pin_state.update({"active": None, "saved": [], "scan": "", "iw": (127, "iw not found")})
+    _pin_state.update(state)
+
+
+def _pin_call(actor, since=None, gap=0, now=None):
+    try:
+        return actor.pin(since=since, gap=gap, now=now)
+    except TypeError:
+        return actor.pin()
+
+
+def _pin_actor(profile=None):
+    actor = U.Actor("wlan0", "networkmanager")
+    actor.profile = profile
+    return actor
+
+
+_pin_real_run, _pin_real_netrun = U.run, U.netinv.run
+try:
+    U.run, U.netinv.run = _pin_run, _pin_netrun
+    U.shutil.which = lambda name: None if name == "iw" else _real_shutil_which(name)
+
+    _pin_fails = U.pin_failures("wlan0", "SKYTB1H1", _PIN_J) if hasattr(U, "pin_failures") else {}
+    check(
+        "pin failures from the real lyra-tft journal: WRONG_KEY on ...15:d9 and CONN_FAILED on ...15:e1, not the good AP",
+        set(_pin_fails) == {"50:0f:f5:ad:15:d9", "50:0f:f5:ad:15:e1"}
+        and abs(_pin_fails.get("50:0f:f5:ad:15:d9", 0) - _T_WRONG) < 1
+        and abs(_pin_fails.get("50:0f:f5:ad:15:e1", 0) - _T_CONN) < 1,
+        _pin_fails,
+    )
+
+    _pin_reset(scan=_scan_rows(("04:95:E6:72:B6:D1", 89)))
+    said = _pin_call(
+        _pin_actor({"uuid": "uuid-home", "name": "netplan-wlan0-SKYTB1H1", "ssid": "SKYTB1H1"}), None, 0, _T_WRONG
+    )
+    check(
+        "pin while down: uses the profile's SSID and nmcli scan and locks, with no iw installed",
+        said == "locked to 04:95:E6:72:B6:D1"
+        and any(c[:4] == ("nmcli", "-w", "45", "con") and "ap" in c and "04:95:E6:72:B6:D1" in c for c in _pin_calls)
+        and not any(c[0] == "iw" for c in _pin_calls),
+        (said, _pin_calls),
+    )
+
+    _pin_reset(
+        saved=[{"uuid": "uuid-home", "name": "netplan-wlan0-SKYTB1H1", "ssid": "SKYTB1H1", "iface": "wlan0"}],
+        scan=_scan_rows(("04:95:E6:72:B6:D1", 89)),
+    )
+    said = _pin_call(_pin_actor(), None, 0, _T_WRONG)
+    check(
+        "  no remembered profile: uses the one saved WiFi profile",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+
+    _pin_reset(
+        active={"uuid": "uuid-home", "name": "netplan-wlan0-SKYTB1H1", "ssid": "SKYTB1H1"},
+        scan=_scan_rows(("04:95:E6:72:B6:D1", 89)),
+    )
+    said = _pin_call(_pin_actor(), None, 0, _T_WRONG)
+    check(
+        "  up with no remembered profile: reads the current SSID from NetworkManager's active connection",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:D9", 99), ("50:0F:F5:AD:15:E1", 95), ("04:95:E6:72:B6:D1", 80)))
+    actor = _pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"})
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 10)
+    check(
+        "pin holds back a wrong-key or CONN_FAILED BSSID for the reconnect gap and picks the strongest other AP",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+    _pin_calls.clear()
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 600)
+    check(
+        "  after the gap the held BSSID is retried",
+        said == "locked to 50:0F:F5:AD:15:D9",
+        (said, _pin_calls),
+    )
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:E1", 99), ("04:95:E6:72:B6:D1", 80)))
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 10)
+    check(
+        "  CONN_FAILED alone holds its BSSID back too",
+        said == "locked to 04:95:E6:72:B6:D1",
+        (said, _pin_calls),
+    )
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:D9", 99)))
+    said = _pin_call(actor, _T_WRONG - 30, 600, _T_WRONG + 10)
+    check(
+        "  the only AP for the SSID is used even while held",
+        said == "locked to 50:0F:F5:AD:15:D9",
+        (said, _pin_calls),
+    )
+
+    _pin_reset()
+    said = _pin_call(_pin_actor(), _T_WRONG - 30, 300, _T_WRONG + 10)
+    check(
+        "pin with no profile or AP falls back to the plain reconnect and says so",
+        "could not lock" in said
+        and "plain reconnect" in said
+        and "nothing to lock" not in said
+        and any(c[0] == "nmcli" and "connect" in c for c in _pin_calls),
+        (said, _pin_calls),
+    )
+    _pin_reset()
+    said = _pin_call(_pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"}), _T_WRONG - 30, 300, _T_WRONG + 10)
+    check(
+        "  a cached scan with no AP: rescans once, then falls back to the plain reconnect with the profile",
+        "could not lock" in said
+        and "no access point for SKYTB1H1" in said
+        and "plain reconnect" in said
+        and any(c[:2] == ("nmcli", "dev") and "rescan" in c for c in _pin_calls)
+        and any(c[:4] == ("nmcli", "-w", "45", "con") and "ap" not in c and "uuid-home" in c for c in _pin_calls),
+        (said, _pin_calls),
+    )
+
+    _pin_reset(scan=_scan_rows(("50:0F:F5:AD:15:D9", 99), ("50:0F:F5:AD:15:E1", 95), ("04:95:E6:72:B6:D1", 80)))
+    w = U.Watch(
+        U.effective(
+            U.validate(
+                {
+                    "pace": "steady",
+                    "reach": "reboot",
+                    "guests": "protect",
+                    "sensitivity": 3,
+                    "steps_off": {"wlan0": ["restart"]},
+                }
+            ),
+            "wlan0",
+        )
+    )
+    obs = {"link": False, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9, "cause": "join"}
+    acts = []
+    for t in range(1797477000, 1797477490, 60):
+        acts += [(t, x) for x in w.tick(t, obs)]
+    check(
+        "ladder 03:10: cause join, first reconnect plain, then the locked reconnect",
+        [x for _, x in acts] == ["reconnect", "pin"],
+        acts,
+    )
+    said = _pin_call(
+        _pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"}), w.outage["since"], w.outage["gap"], 1797477480
+    )
+    check(
+        "  and the locked reconnect locks to the working AP instead of doing nothing",
+        said == "locked to 04:95:E6:72:B6:D1" and any("ap" in c and "04:95:E6:72:B6:D1" in c for c in _pin_calls),
+        (said, _pin_calls),
+    )
+
+    _pin_reset(saved=[{"uuid": "uuid-home", "ssid": "SKYTB1H1"}], scan=_scan_rows(("04:95:E6:72:B6:D1", 89)))
+    cable = U.Actor("eth0", "networkmanager", kind="ethernet")
+    said = _pin_call(cable)
+    check(
+        "a cable asked to lock: a plain reconnect of its own, never with the WiFi's saved profile",
+        cable.profile is None
+        and not any("uuid-home" in c for c in _pin_calls)
+        and any(c[-3:] == ("dev", "connect", "eth0") for c in _pin_calls),
+        (said, cable.profile, _pin_calls),
+    )
+    check("  nor is it offered: a link that is not WiFi", "pin" not in U.repairs_for("networkmanager", "lo"))
+    gone = [U.repairs_for("networkmanager", "gone0", seen) for seen in (None, {"driver": "r8152"})]
+    check("  nor is it for one that has gone", not any("pin" in can for can in gone), gone)
+    _pin_reset(
+        saved=[{"uuid": "uuid-other", "iface": "wlan1", "ssid": "SKYTB1H1"}], scan=_scan_rows(("04:95:E6:72:B6:D1", 89))
+    )
+    said = _pin_call(_pin_actor())
+    check(
+        "the only saved profile belongs to another radio: not used",
+        not any("up" in c and "uuid-other" in c for c in _pin_calls) and "plain reconnect" in said,
+        (said, _pin_calls),
+    )
+    _pin_reset(scan=_scan_rows(("04:95:E6:72:B6:D1", 89)))
+    U.run = lambda *cmd, **k: (4, "Error: Connection activation failed.") if "ap" in cmd else _pin_run(*cmd, **k)
+    said = _pin_call(_pin_actor({"uuid": "uuid-home", "ssid": "SKYTB1H1"}))
+    U.run = _pin_run
+    check(
+        "a lock that NetworkManager refuses is not reported as locked",
+        said.startswith("could not lock to 04:95:E6:72:B6:D1: Error") and "locked to" not in said,
+        said,
+    )
+
+    w = U.Watch(U.effective(C("standard", 3)))
+    acts = []
+    for t in range(0, 240, 60):
+        acts += [(t, x) for x in w.tick(t, obs)]
+    before = list(acts)
+    not_done = getattr(w, "not_done", None)
+    if not_done:
+        not_done(180, "reconnect")
+        retry_at = w.outage["next_reconnect"]
+        after = []
+        for t in (190, retry_at - 1, retry_at):
+            after += [(t, x) for x in w.tick(t, obs)]
+    else:
+        retry_at, after = None, []
+    check(
+        "a reconnect that does nothing is not counted as tried: it waits for its next scheduled repeat",
+        [x for _, x in before] == ["reconnect"] and [t for t, _ in after] == [retry_at],
+        (before, retry_at, after),
+    )
+finally:
+    U.run, U.netinv.run = _pin_real_run, _pin_real_netrun
+    U.shutil.which = _real_shutil_which
+
 # A radio reset by the ladder filed as crash watch files a failure, with the kernel's last lines.
 from irate_box.root import crashwatch as CW
 
@@ -1908,7 +2267,7 @@ try:
     after = [t for t, x in acts if x == "reconnect" and t >= 5000]
     check(
         "  joining failing for over an hour, the gap grown to an hour: no step during the driver's 90 s",
-        before == [320, 1220, 3620] and not any(5000 <= t < 5090 for t, _ in acts),
+        before == [300, 1200, 3600] and not any(5000 <= t < 5090 for t, _ in acts),
         acts,
     )
     check(
@@ -1961,6 +2320,61 @@ try:
         and stayed["drops"] == [2110.0],
         (moved.get("roams"), moved.get("drops"), stayed.get("roams"), stayed.get("drops")),
     )
+    # A drop made by the watchdog's own step is not a miss: lyra-bench, 2026-12-26, where each locked reconnect
+    # dropped the link for 2 to 5 s on the same access point, and so let through a restart and then a radio reset.
+    U._own_steps.clear()
+    U._own_steps["wlan0"] = [(2170.0, 2177.0)]
+    bw.next = [(2174.0, 2176.8)]
+    ours = roamer.look(2180, chosen, bw)
+    bw.next = [(2230.0, 2232.0)]
+    later = roamer.look(2240, chosen, bw)
+    bw.next, U._own_steps["wlan0"] = [(2290.0, 2292.0)], [(2170.0, 2177.0)]
+    U._own_steps["*"] = [(2230.0, 2231.0), (2288.0, 2289.0), (2330.0, 2331.0)]
+    restarted = roamer.look(2300, chosen, bw)
+    U._own_steps["*"], U._own_steps["eth0"] = [], [(2349.0, 2351.0)]
+    bw.next = [(2350.0, 2352.0)]
+    other = roamer.look(2360, chosen, bw)
+    U._own_steps.clear()
+    check(
+        "  a drop during the watchdog's own step, or a restart for any link: not a miss; one after it, or during a step on another link: a miss",
+        (ours["drops"], later["drops"], restarted["drops"], other["drops"]) == ([], [2230.0], [], [2350.0]),
+        (ours["drops"], later["drops"], restarted["drops"], other["drops"]),
+    )
+
+    class Steps:
+        def do(self, step):
+            return ""
+
+        def pin(self, **_):
+            return "locked to aa:00:00:00:00:02"
+
+        def remember(self):
+            pass
+
+    roamer.actor, roamer.up, roamer.answers = Steps(), True, None
+    roamer.act(2400, ["pin"], dict)
+    one_link = set(U._own_steps)
+    roamer.act(2400, ["restart"], dict)
+    check(
+        "  each step taken is noted: a reconnect for its link, a restart of the network service for every link",
+        one_link == {"wlan0"} and set(U._own_steps) == {"wlan0", "*"},
+        (one_link, U._own_steps),
+    )
+    roamer.act(2400, ["restart"], dict)
+    check("  two in one round: the second does not hide the first", len(U._own_steps["*"]) == 2, U._own_steps)
+    U._own_steps.clear()
+    # What holds back a reboot meant for another link: lyra-tft, 2026-12-26, rebooted for its spare radio when the
+    # working link dropped for one second.
+    U.link_up = lambda i: True
+    roamer.look(3000, chosen, bw)
+    U.link_up = lambda i: False
+    roamer.look(3060, chosen, bw)
+    check(
+        "  a link that worked a minute ago still holds back a reboot for another link; after five minutes down it does not",
+        not roamer.healthy() and roamer.worked_lately(3060) and not roamer.worked_lately(3301),
+        (roamer.healthy(), roamer.well_at),
+    )
+    check("  a link never seen working holds back nothing", not U.Link("wlan0", chosen, dry=True).worked_lately(10))
 finally:
     (
         U.SYS_NET,

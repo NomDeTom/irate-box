@@ -19,13 +19,15 @@ A watchdog checks the router every minute or two. If the link fails, the watchdo
 
 These settings control the watchdog:
 
-- **Recovery timing (Pace)**: how soon the watchdog acts.
+- **Recovery timing (Pace)**: how soon the watchdog acts after the connection drops. **Steady** is the default.
 - **Maximum recovery action (Reach)**: the last step that the watchdog can do.
 - **Sensitivity**: the number of missed checks that start recovery.
 - **Guests on the hotspot**: whether the box protects the guests from a restart.
 - **How the reboot step restarts the box**: an immediate reset (the default), or an orderly reboot.
 
 **Recovery actions** lets you turn off a step for one link. Use it for a radio that a restart makes unstable. The watchdog then goes from a reconnect directly to a radio reset. The Box doctor tells you when a step does not help on a link that fails often. It shows a button to leave the step out.
+
+**The link works but drops at times.** If the router answers and the radio shows no fault, the watchdog reconnects the link once and does nothing heavier. A weak signal or a busy channel can cause such drops. If you do not trust the driver of the radio, set **Failed radio** to its last choice. The watchdog then does the recovery steps for these drops too, but not when the link only moves between access points.
 
 The watchdog also finds out why the link is down.
 
@@ -45,9 +47,9 @@ week).
 
 Each link (the WiFi, the cable or a USB adapter) can have a watchdog of its own. Set each link to **Monitored**, **Not monitored** or **As any other link**. Set **New interfaces and interfaces not listed here** to one of these:
 
-- **Monitor default-route interface** (the default). The watchdog monitors the link that the box uses to reach its network.
+- **Monitor default-route interface**. The watchdog monitors the link that the box uses to reach its network.
 - **Report all interfaces**. The watchdog monitors the link of the route. For every other link, it reports the problem and does nothing.
-- **Monitor all interfaces**. Each link has its own watchdog.
+- **Monitor all interfaces** (the default). Each link has its own watchdog.
 - **Do not monitor**. The watchdog monitors only the links that you set above.
 
 If no watchdog monitors a link and the link fails, nothing detects the failure and nothing retries. The Box doctor reports this.
