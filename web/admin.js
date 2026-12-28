@@ -7864,7 +7864,10 @@ function drawLockAps() {
 function willText(eff) {
   return (
     `What this will do: it checks the link every ${dur(eff.check)}. When ${eff.sensitivity} checks have failed, or the link has dropped, ` +
-    `within ${dur(eff.window)}, recovery starts. A link that keeps dropping stays in recovery until it settles. Then it ${stepsInWords(eff)}. ` +
+    `within ${dur(eff.window)}, recovery starts. It then ${stepsInWords(eff)}. ` +
+    (eff.on_wedge === "reboot"
+      ? "A link that keeps dropping stays in recovery until it settles, unless it only moves between access points. "
+      : "A link that keeps dropping but still reaches the router is only reconnected, once. ") +
     `Outages within ${dur(eff.relapse)} of each other are one episode. A step that did not hold is not repeated while a heavier step remains. ` +
     "A reconnect after the first locks to the strongest access point. " +
     "If it can tell that the network is at fault (gone from the scan, not letting the box join, the gateway silent), it only reconnects. " +
@@ -8349,6 +8352,11 @@ function upLinkText(uplink) {
   const parts = [];
   if (uplink.state === "up") {
     parts.push(`Up on ${on}. The gateway (${uplink.gateway}) answers.`);
+  } else if (uplink.unsteady) {
+    parts.push(
+      `Up on ${on}, but unsteady: ${uplink.misses} drop${uplink.misses === 1 ? "" : "s"} or failed checks within ${dur((uplink.settings || {}).window || 0)}. ` +
+        "The gateway answers, so the box does no more than reconnect once. A weak signal or a busy channel can cause this.",
+    );
   } else if (uplink.state === "checking") {
     parts.push(
       `Checking ${uplink.iface}: ${uplink.misses} failed check${uplink.misses === 1 ? "" : "s"} within ${dur((uplink.settings || {}).window || 0)}. ` +
@@ -8962,6 +8970,7 @@ function drawRoaming(inv, uplink, wifi) {
     chosen.roaming === "lock" &&
     uplink &&
     uplink.state !== "up" &&
+    !uplink.unsteady &&
     !roaming.aps.some((accessPoint) => accessPoint.bssid === chosen.lock_bssid);
   if (lockGone) {
     lines.push(
@@ -9533,7 +9542,7 @@ function renderNetwork(data) {
         ),
       ),
   ]);
-  const down = uplink && !uplink.stale && uplink.state !== "up";
+  const down = uplink && !uplink.stale && uplink.state !== "up" && !uplink.unsteady;
   badge("network", down ? "!" : "");
 
   const stale = !inv || Date.now() / 1000 - inv.at > 60 * 60;

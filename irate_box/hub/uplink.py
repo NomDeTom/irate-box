@@ -31,6 +31,8 @@ Its settings, on /admin's Network page (and `install.sh --uplink`), each meaning
   Sensitivity the number of missed checks (a failed check, or the link dropping between two) within
               the pace's window that put the link on the ladder: together (an outage) or spread
               out (a flapping link); 1 to 20, 3 by default (fewer is more sensitive)
+              A flapping link whose gateway answers is reconnected once and no more, unless its radio's driver
+              looks wedged, or on_wedge is reboot (a driver the owner does not trust)
   Reboot      hardware (the default): sync, then an immediate reset with no orderly shutdown, which a
               stuck device cannot hold; or soft: the system's own reboot, which the hardware watchdog
               resets after RebootWatchdogSec where it is armed
@@ -298,6 +300,9 @@ CAUSE_WORDS = {
 # How often a reconnect is tried again, at most (the gap grows by `backoff` up to this): fruitless tries
 # cost power on a box that runs on a battery.
 RETRY = {"eager": 600, "steady": 3600, "sparing": 21600}
+WORKED_LATELY = (
+    300  # seconds a link still counts as working after a check it passed, for the steps that reach every link
+)
 HOTSPOT_RETRY = 300  # seconds between starts of a hotspot found down with the link up (one that won't start isn't retried every check)
 _hotspot_tried = [0.0]  # when the last such start was tried (one for the box: several links share it)
 FOLLOW_STEADY = 20  # seconds the link holds a new channel before a hotspot that follows it moves there
@@ -931,6 +936,7 @@ class Watch:
         self.outage = None  # {since, declared, done: [...], held: [...], next_reconnect, gap}
         self.miss_at = deque()  # the missed checks and link drops within the pace's window
         self.roam_at = set()  # those drops that were roams: back within `blip` on the same network
+        self.unsteady = False  # up and answering at the last look, so only a reconnect is for it (_unsteady)
         self.last_ok = None
         self.pause_until = 0.0
         self.owner_off = False
@@ -983,6 +989,7 @@ class Watch:
         self.miss_at.extend(sorted(drops))
         self.roam_at.update(d for d in obs.get("roams", ()) if d in drops)
         healthy = obs["link"] and obs.get("gateway") is not False
+        self.unsteady = False
         if not healthy:
             self.miss_at.append(now)
             if self.first_fail is None:
@@ -1188,6 +1195,7 @@ class Watch:
             o["wedged"] = wedged
             self.log(now, "wedged", f"The radio's driver looks wedged: {wedged}.")
         cause = self._cause(now, obs)
+        self.unsteady = self._unsteady(obs)
         own = obs.get("driver_reset")
         if own is not None:
             # The driver reset its device itself (its firmware stopped answering): left to it, as a
@@ -1360,6 +1368,7 @@ class Watch:
             and o["next_reconnect"]
             and now >= o["next_reconnect"]
             and not self._radio_first(o)
+            and not self.unsteady
         ):
             o["gap"] = min(o["gap"] * eff["backoff"], eff["max_repeat"])
             o["next_reconnect"] = now + o["gap"]
@@ -1376,6 +1385,15 @@ class Watch:
                 "auto",
             )
             return [act]
+        if self.unsteady and not o.get("said_unsteady"):
+            o["said_unsteady"] = True
+            self.log(
+                now,
+                "info",
+                f"The link works but is unsteady ({self.misses} drops or missed checks within {human(eff['window'])}). "
+                "The router answers, so the box does no more than reconnect once. "
+                "A weak signal or a busy channel can cause this.",
+            )
         st = self.stall(now)
         if st and not o.get("stalled"):
             o["stalled"] = True
@@ -1424,28 +1442,26 @@ class Watch:
         if step == "reboot" and at in self.reboots:
             self.reboots.remove(at)
 
-    def _roams_only(self, obs):
-        """On the ladder for roams alone: flapping, with every miss in the window a roam between access points
-        of the same network, and the link up with its gateway answering now. NetworkManager's background scan
-        roams every few minutes where a network has two access points; restarting the network service,
-        resetting the radio or rebooting mends nothing there, and each of them drops the hotspot too: counted
-        alone, an hour of roams would reset a working radio."""
+    def _unsteady(self, obs):
+        """On the ladder for drops alone: up, with its gateway answering now, and nothing pointing at the radio.
+        One reconnect, locked to the strongest access point, is all that can help such a link: a restart of the network
+        service, a radio reset or a reboot would each cut a working link, and the hotspot with it. A network with several
+        access points roams every few minutes, and an hour of that would reset a working radio.
+        An owner who chose to go as far as a reboot for a failed radio (on_wedge: reboot) has a driver they do not trust:
+        there, a drop that came back on the same access point still climbs the ladder; roams alone never do."""
         o = self.outage
-        return bool(
-            o
-            and o.get("flapping")
-            and obs.get("link")
-            and obs.get("gateway") is True
-            and self.miss_at
-            and all(m in self.roam_at for m in self.miss_at)
-        )
+        if not (o and o.get("flapping") and obs.get("link") and obs.get("gateway") is True):
+            return False
+        if o.get("cause") == "radio":
+            return False
+        return self.eff["on_wedge"] != "reboot" or all(m in self.roam_at for m in self.miss_at)
 
     def _held(self, now, obs, step, hand=False):
         eff = self.eff
         if step in ("restart", "radio", "reboot") and obs.get("driver_reset") is not None:
             return f"the radio's driver reset it itself {human(obs['driver_reset'])} ago: left to it"
-        if step in ("restart", "radio", "reboot") and not hand and self._roams_only(obs):
-            return "every miss was a roam between access points of the same network, and its gateway answers"
+        if step in ("restart", "radio", "reboot") and not hand and self._unsteady(obs):
+            return "the link is up and its gateway answers: it drops at times, and no more than a reconnect is for that"
         # A step that reaches every link waits while another link works, as the owner chose (box_steps); one
         # asked for by hand is the owner's own call.
         others = obs.get("others_up") or []
@@ -1489,6 +1505,8 @@ class Watch:
         o, eff = self.outage, self.eff
         if self._given_up(now, o):
             return None
+        if self.unsteady and "reconnect" in o["done"]:
+            return None  # up but unsteady: its one reconnect is done, and nothing heavier is for it
         start, floor = (self.episode["since"] if self.episode else o["declared"]), o["declared"]
         skip = ("reconnect", "restart") if self._radio_first(o) else ()
         allowed = self._allowed(o)
@@ -1502,6 +1520,7 @@ class Watch:
             and not self._passed(s)
             and s not in skip
             and s in allowed
+            and (s == "reconnect" or not self.unsteady)
         ]
         if o["next_reconnect"] and eff["repeat"] and "reconnect" in self.can and not skip:
             rest.append((o["next_reconnect"], "reconnect"))
@@ -1540,6 +1559,8 @@ class Watch:
             }
         if not o or not eff["steps"] or self.next_step(now):
             return None
+        if self.unsteady:
+            return None  # it works: not a stall, and said once as an event (_repair)
         allowed = self._allowed(o)
         needs = next(
             (s for s in STEPS if s in self.can and s not in eff["steps"] and s not in o["done"] and s in allowed), None
@@ -2405,6 +2426,14 @@ class Ladder:
             jsonlog.rewrite(self.path, self.rows)
 
 
+_own_steps = {}  # iface, or "*" for every link: the (start, end) of the last steps this watchdog took there
+
+
+def own_drop(iface, lost, blip):
+    """Whether a drop at `lost` came from this watchdog's own step on the link: while it ran, or within `blip` after."""
+    return any(s[0] <= lost <= s[1] + blip for k in (iface, "*") for s in _own_steps.get(k, ()))
+
+
 def sort_drops(pairs, eff, same_network):
     """The drops a take() gave, as (misses, roams): a drop back within `blip` seconds on the same network is a
     roam; with ignore_roams it is not a miss; otherwise every drop is one."""
@@ -2819,6 +2848,7 @@ class Link:
         self.pinned = None
         self.roams = Roams()
         self.roamed_at = None  # its last roam: a following hotspot moves once the link has held the new channel
+        self.well_at = None  # when it last worked
         self.obs, self.up, self.gw, self.answers, self.roam_rows = {}, False, None, None, []
 
     def driver(self):
@@ -2889,7 +2919,11 @@ class Link:
         answers = gateway_answers(i, gw) if gw else (None if not up else i in GATEWAYLESS)
         link = netinv.parse_link(netinv.run("iw", "dev", i, "link")[1]) if up and wifi_here else {}
         same = bool(link.get("ssid")) and link.get("ssid") == (self.roams.last or {}).get("ssid", link.get("ssid"))
-        drops, blips = sort_drops(watcher.take(i, now, w.eff.get("blip", 20)), w.eff, same)
+        blip = w.eff.get("blip", 20)
+        drops, blips = sort_drops(watcher.take(i, now, blip), w.eff, same)
+        # A drop this watchdog's own reconnect, restart or reset made says nothing about the link: counted, each repair
+        # would bring on the next, heavier one. A link that does not come back fails its checks, which do count.
+        drops = [t for t in drops if not own_drop(i, t, blip)]
         # A roam for the watchdog's hold: a short drop that came back on another access point of the network. Back
         # on the same one, it may be the access point or the driver dropping the link, which heavier steps can mend.
         was_bssid = (self.roams.last or {}).get("bssid")
@@ -2903,7 +2937,7 @@ class Link:
             "link": up,
             "gateway": answers,
             "drops": drops,
-            "roams": [d[0] for d in blips] if moved else [],
+            "roams": [d[0] for d in blips if d[0] in drops] if moved else [],
             "guests": guests(),
             "busy": busy(),
             "uptime": uptime(),
@@ -2953,7 +2987,14 @@ class Link:
             if said:
                 w.log(now, "info", f"Roaming: {said} (NetworkManager had set them again).")
         self.obs, self.up, self.gw, self.answers = obs, up, gw, answers
+        if self.healthy():
+            self.well_at = now
         return obs
+
+    def worked_lately(self, now):
+        """Healthy now or within WORKED_LATELY: what holds back the steps that reach every link. A drop of a
+        second on the working link must not let through a reboot waiting for a spare one."""
+        return self.healthy() or self.well_at is not None and now - self.well_at < WORKED_LATELY
 
     def healthy(self):
         # A link with no gateway of its own works when it is up: it counts as working while another is down.
@@ -3026,6 +3067,7 @@ class Link:
                     actions = []
         for step in actions:
             notify.watchdog()  # a step can take minutes; the watchdog round is between steps, not per loop
+            began = time.time()
             if step == "pin":
                 o = w.outage or {}
                 result = self.actor.pin(since=o.get("since"), gap=o.get("gap") or w.eff.get("repeat") or 0, now=now)
@@ -3053,6 +3095,11 @@ class Link:
                     self.reset_mine, self.reset_learned = self.kind == "wifi", False
                 acted_step = step
             notify.watchdog()
+            # A restart of the network service drops every link, the other steps this one.
+            # Several can come in one round (two links, or one asked for by hand): one must not hide another.
+            _own_steps.setdefault("*" if step == "restart" else self.iface, deque(maxlen=8)).append(
+                (began, time.time())
+            )
             if result:
                 w.log(time.time(), "result", str(result)[:300])
             if _nothing_done(result):
@@ -3249,7 +3296,7 @@ def serve(dry=False):
             lk.look(now, chosen, watcher)
             notify.watchdog()
         # What else works now: the links a whole-box step would cut off (box_steps).
-        works = {i for i, lk in links.items() if lk.healthy()}
+        works = {i for i, lk in links.items() if lk.worked_lately(now)}
         works |= {
             i for i in cands if i not in links and inv.get(i, {}).get("up") and (i in GATEWAYLESS or gateway_of(i))
         }
@@ -3352,6 +3399,8 @@ def _status(w, now, chosen, iface, backend, can, up, gw, answers, obs, pinned, d
         if w.owner_off
         else "stalled"
         if stall
+        else "checking"
+        if w.unsteady  # it works: an unsteady link is not a link that is down
         else "down"
         if w.outage
         else "checking"
@@ -3371,6 +3420,7 @@ def _status(w, now, chosen, iface, backend, can, up, gw, answers, obs, pinned, d
         "gateway_answers": answers,
         "since": w.outage["since"] if w.outage else w.last_ok,
         "misses": w.misses,
+        "unsteady": w.unsteady,
         "guests": obs["guests"],
         "outage": ({k: w.outage[k] for k in ("since", "declared", "done", "held", "skipped")} if w.outage else None),
         "wedged": (w.outage or {}).get("wedged"),
