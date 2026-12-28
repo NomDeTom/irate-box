@@ -2017,7 +2017,7 @@ try:
         def do(self, step):
             return ""
 
-        def pin(self):
+        def pin(self, **_):
             return "locked to aa:00:00:00:00:02"
 
         def remember(self):
