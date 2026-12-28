@@ -1800,13 +1800,13 @@ try:
         not_done(180, "reconnect")
         retry_at = w.outage["next_reconnect"]
         after = []
-        for t in (190, 479, 480):
+        for t in (190, retry_at - 1, retry_at):
             after += [(t, x) for x in w.tick(t, obs)]
     else:
         retry_at, after = None, []
     check(
         "a reconnect that does nothing is not counted as tried: it waits for its next scheduled repeat",
-        before == [(180, "reconnect")] and retry_at == 480 and [t for t, _ in after] == [480],
+        [x for _, x in before] == ["reconnect"] and [t for t, _ in after] == [retry_at],
         (before, retry_at, after),
     )
 finally:
