@@ -2995,7 +2995,7 @@ try:
     failed_scan = U.outage_cause(
         "wlan0", False, None, True, True, None, None, "home", run=scan("Error: scan failed", 10)
     )
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     failed_scan = f"{type(exc).__name__}: {exc}"
 check(
     "outage_cause: a failed scan is radio; an empty scan with no errors and a real absent network stay absent",
@@ -3028,7 +3028,7 @@ try:
                 {"link": False, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9, "cause": c},
             )
         ]
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     seq_err = exc
 cause_events = [(e["at"], e.get("step"), e["text"]) for e in w.events if e["kind"] == "cause"]
 check(
@@ -3197,7 +3197,7 @@ try:
     w.tick(460, {"link": True, "gateway": True, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9})
     cleared = w.outage is None
     acts2 = [x for t in range(520, 920, 60) for x in w.tick(t, gone_obs | {"others_up": ["wlan0"]})]
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     gone_err, acts1, acts2, cleared = exc, [], [], False
 gone_said = [e for e in w.events if e["kind"] == "cause" and e.get("step") == "gone"]
 check(
@@ -3216,7 +3216,7 @@ acts = []
 try:
     for t in range(0, 7200, 60):
         acts += [(t, x) for x in w.tick(t, gone_obs)]
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     gone_err = exc
 check(
     "a gone adapter when nothing else works: the owner's reboot step, once",
@@ -3244,7 +3244,7 @@ try:
                 },
             )
         ]
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     gone_err = exc
 check(
     "an adapter that leaves after one failed reset is not reset again over the three reset times",
@@ -3444,7 +3444,7 @@ links_for_down = {
 }
 try:
     listed_down = U.known_down(links_for_down, "wlan3")
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     listed_down = exc
 check(
     "known_down lists only links with a declared outage, not one with a missed check",
@@ -3794,7 +3794,7 @@ links_down = {
 }
 try:
     down_after_look = U.known_down(links_down, "wlan0")
-except Exception as exc:
+except (AttributeError, KeyError, TypeError) as exc:
     down_after_look = exc
 check(
     "known_down drops a later-sorted link whose look this pass shows working, and one with only a missed check",
@@ -4294,7 +4294,7 @@ check(
     and "radio" in order_a
     and order_a.index("reconnect") < order_a.index("restart") < order_a.index("radio")
     and not any(a_a == "reboot" for _, _, a_a in hist_a),
-    (order_a, [(round((s_a - 7200) / 60, 1), l, a) for s, l, a in hist_a if s >= 7200]),
+    (order_a, [(round((s - 7200) / 60, 1), iface, a) for s, iface, a in hist_a if s >= 7200]),
 )
 w_reason_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
 gone_base_a = base_a | {
