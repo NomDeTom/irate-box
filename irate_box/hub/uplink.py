@@ -1635,6 +1635,14 @@ class Watch:
             return f"the radio's driver reset it itself {human(obs['driver_reset'])} ago: left to it"
         if step in ("restart", "radio", "reboot") and not hand and self._unsteady(obs):
             return "the link is up and its gateway answers: it drops at times, and no more than a reconnect is for that"
+        # A gone link waits while another watched link still has an adapter: that link's own steps
+        # decide, up to and including its own reboot.
+        o = self.outage
+        present = obs.get("others_present") or []
+        if step == "reboot" and o and o.get("cause") == "gone" and present and not hand:
+            if len(present) == 1:
+                return f"{present[0]} is still watched and its adapter is there: its own steps decide first"
+            return f"{', '.join(present)} are still watched and their adapters are there: their own steps decide first"
         # A step that reaches every link waits while another link works, as the owner chose (box_steps); one
         # asked for by hand is the owner's own call.
         others = obs.get("others_up") or []
@@ -1677,6 +1685,8 @@ class Watch:
             return None
         o, eff = self.outage, self.eff
         if self._given_up(now, o):
+            return None
+        if o.get("cause") == "gone" and (self.seen.get("others_present") or []):
             return None
         if self.unsteady and "reconnect" in o["done"]:
             return None  # up but unsteady: its one reconnect is done, and nothing heavier is for it
@@ -3147,6 +3157,7 @@ class Link:
         self.roams = Roams()
         self.roamed_at = None  # its last roam: a following hotspot moves once the link has held the new channel
         self.well_at = None  # when it last worked
+        self.adapter_gone = False  # its adapter has left: other links' adapters are still there
         self.obs, self.up, self.gw, self.answers, self.roam_rows = {}, False, None, None, []
 
     def driver(self):
@@ -3219,9 +3230,11 @@ class Link:
 
                 left = radio.adapter_left(usb, self.driver())
             if left:
+                self.adapter_gone = True
                 self.can = {"reboot"}
                 wedged_text, cause = None, "gone"
             else:
+                self.adapter_gone = False
                 wedged_text = None if own is not None else f"{i} has gone: its radio's driver did not bring it back"
                 if own is None and errs:
                     wedged_text += f"; {len(errs)} driver errors recently: {errs[-1][-160:]}"
@@ -3245,6 +3258,7 @@ class Link:
             self.obs, self.up, self.gw, self.answers = obs, False, None, None
             return obs
         self.refresh(now)
+        self.adapter_gone = False
         wifi_here = (SYS_NET / i / "phy80211").exists()
         if wifi_here:
             self.radio_seen = netinv.device_facts(i)
@@ -3660,6 +3674,7 @@ def serve(dry=False):
             lk.obs["others_up"] = sorted(works - {i})
             lk.obs["is_uplink"] = i == route_if
             lk.obs["known_down"] = known_down(links, i)
+            lk.obs["others_present"] = sorted(j for j, other in links.items() if j != i and not other.adapter_gone)
             actions = lk.w.tick(now, lk.obs)
             if asked and i == primary:
                 # Read again as it is asked: a step by hand waits for the driver's own reset like any other.

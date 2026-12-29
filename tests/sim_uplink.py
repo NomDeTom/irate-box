@@ -4239,5 +4239,127 @@ check(
     ),
 )
 
+A_S = {"pace": "steady", "reach": "reboot", "sensitivity": 3, "on_wedge": "ladder", "retry": "steady"}
+w0_a = U.Watch(U.effective(U.validate(A_S)), events=[], reboots=[])
+w1_a = U.Watch(U.effective(U.validate(A_S)), events=[], reboots=[])
+rb_a = []
+w0_a.reboots = rb_a
+w1_a.reboots = rb_a
+base_a = {
+    "guests": 0,
+    "can": {"reconnect", "restart", "radio", "reboot"},
+    "uptime": 1e9,
+    "hold_until": 0,
+    "owner_off": False,
+    "shared_radio": False,
+    "driver_reset": None,
+    "drops": [],
+    "is_uplink": True,
+    "driver_errors": False,
+}
+t0_a = 1_800_000_000
+hist_a = []
+for s_a in range(0, 7200 + 1500 + 15, 15):
+    ok0_a = s_a < 7200
+    gone_a = s_a >= 1800
+    o1_a = base_a | {
+        "link": False,
+        "gateway": None,
+        "cause": "gone" if gone_a else "radio",
+        "wedged": None if gone_a else "gone",
+        "others_up": ["wlan0"] if s_a < 7200 + 120 else [],
+        "can": {"reboot"} if gone_a else {"radio", "reboot"},
+        "others_present": ["wlan0"],
+    }
+    o0_a = base_a | {
+        "link": ok0_a,
+        "gateway": ok0_a or None,
+        "cause": None if ok0_a else "radio",
+        "wedged": None if ok0_a else "cmd queue crashed",
+        "others_up": [],
+        "others_present": [] if gone_a else ["wlan1"],
+    }
+    for label_a, w_a_now, o_a in (("wlan0", w0_a, o0_a), ("wlan1", w1_a, o1_a)):
+        for a_a in w_a_now.tick(t0_a + s_a, o_a) or []:
+            hist_a.append((s_a, label_a, a_a))
+after0_a = [a for s_a, label_a, a in hist_a if label_a == "wlan0" and s_a >= 7200]
+order_a = []
+for a_a in after0_a:
+    if a_a not in order_a:
+        order_a.append(a_a)
+check(
+    "a gone adapter's reboot is held while another watched link has its adapter, whose own steps decide first",
+    "reconnect" in order_a
+    and "restart" in order_a
+    and "radio" in order_a
+    and order_a.index("reconnect") < order_a.index("restart") < order_a.index("radio")
+    and not any(a_a == "reboot" for _, _, a_a in hist_a),
+    (order_a, [(round((s_a - 7200) / 60, 1), l, a) for s, l, a in hist_a if s >= 7200]),
+)
+w_reason_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+gone_base_a = base_a | {
+    "link": False,
+    "gateway": None,
+    "cause": "gone",
+    "wedged": None,
+    "others_up": [],
+    "can": {"reboot"},
+    "others_present": ["wlan0"],
+}
+acts_reason_a = []
+for t_a in (0, 3600):
+    acts_reason_a += [(t_a, x) for x in w_reason_a.tick(t_a, gone_base_a)]
+held_reason_a = [e["text"] for e in w_reason_a.events if e["kind"] == "held" and e.get("step") == "reboot"]
+check(
+    "a gone adapter's held reboot says why and next_step agrees there is no reboot to take now",
+    not acts_reason_a
+    and w_reason_a.next_step(3600) is None
+    and held_reason_a
+    and all("wlan0" in x and "adapter" in x and "steps decide" in x for x in held_reason_a),
+    (acts_reason_a, w_reason_a.next_step(3600), held_reason_a),
+)
+w_hand_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+auto_hand_a = []
+for t_a in (0, 3600):
+    auto_hand_a += [(t_a, x) for x in w_hand_a.tick(t_a, gone_base_a)]
+hand_a = w_hand_a.by_hand(3601, gone_base_a, "reboot")
+check(
+    "a gone link's reboot asked by hand still goes while another watched link has an adapter, and the automatic one stays held",
+    not auto_hand_a and hand_a == (["reboot"], None),
+    (auto_hand_a, hand_a),
+)
+w_only_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+only_base_a = base_a | {
+    "link": False,
+    "gateway": None,
+    "cause": "gone",
+    "wedged": None,
+    "others_up": [],
+    "can": {"reboot"},
+    "others_present": [],
+}
+acts_only_a = []
+for t_a in range(0, 7200, 60):
+    acts_only_a += [(t_a, x) for x in w_only_a.tick(t_a, only_base_a)]
+check(
+    "a gone adapter that is the box's only watched link keeps its reboot, once for the absence",
+    [x for _, x in acts_only_a].count("reboot") == 1,
+    acts_only_a,
+)
+w_g0_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+w_g1_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+rb_gone_a = []
+w_g0_a.reboots = rb_gone_a
+w_g1_a.reboots = rb_gone_a
+acts_gone_a = []
+for t_a in range(0, 7200, 60):
+    for label_a, w_ga in (("wlan0", w_g0_a), ("wlan1", w_g1_a)):
+        acts_gone_a += [(t_a, label_a, x) for x in w_ga.tick(t_a, only_base_a)]
+check(
+    "all watched links gone together: one reboot, not one per link",
+    [x for _, _, x in acts_gone_a].count("reboot") == 1,
+    acts_gone_a,
+)
+
 print("\nfailures:", fails)
 sys.exit(1 if fails else 0)
