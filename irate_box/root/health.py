@@ -2469,6 +2469,19 @@ def check_svg_root():
     return [finding("svg-root", title, "ok", M("svg-root.ok", "SVG-Edit's page and editor script are there."))]
 
 
+def _stopped_by_own_sandbox(said):
+    """Whether nginx -t took the configuration and then failed only on files this doctor's unit may not write.
+
+    nginx opens its logs once the syntax is ok. Under ProtectSystem=strict that fails, on a box where it works."""
+    failed = [line for line in said.splitlines() if re.search(r"\[(?:emerg|alert|crit)\]", line)]
+    return (
+        "syntax is ok" in said
+        and bool(failed)
+        and all("(30: Read-only file system)" in line for line in failed)
+        and not _root_read_only()
+    )
+
+
 def check_web():
     web = option(install_options(), "--web", "nginx") or "nginx"
     title = M("web-config.title", "Web server configuration")
@@ -2495,7 +2508,7 @@ def check_web():
                 actions=[RERUN],
             )
         ]
-    if r.returncode:
+    if r.returncode and not (web == "nginx" and _stopped_by_own_sandbox(r.stderr + r.stdout)):
         lines = [ln[:200] for ln in (r.stderr + r.stdout).splitlines() if re.search(r"emerg|error|Error", ln)][:3]
         return [
             finding(
@@ -5349,10 +5362,17 @@ def _card_kernel_errors(info):
 
 
 def _root_read_only():
-    for line in (PROC / "mounts").read_text().splitlines() if (PROC / "mounts").exists() else []:
-        f = line.split()
-        if len(f) >= 4 and f[1] == "/":
-            return "ro" in f[3].split(",")
+    """Whether the box's system is mounted read-only, as PID 1 has it: under ProtectSystem=strict (this doctor's own
+    unit) /proc/mounts says so of every filesystem. PID 1's needs root; without it, this process's own."""
+    for mounts in (PROC / "1" / "mounts", PROC / "mounts"):
+        try:
+            lines = mounts.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            f = line.split()
+            if len(f) >= 4 and f[1] == "/":
+                return "ro" in f[3].split(",")
     return False
 
 
