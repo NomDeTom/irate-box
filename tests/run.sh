@@ -34,6 +34,7 @@ run sim_hotspot_names.py
 run sim_crashwatch.py
 run sim_wifi_usb.py
 run sim_card_history.py
+run sim_doctor_sandbox.py
 run sim_servicewrites.py
 run sim_nand_state.py
 run sim_rescue_env.py
