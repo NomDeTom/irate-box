@@ -677,7 +677,7 @@ check(
     a[:2] == [(60, "radio"), (240, "reboot")] and any("not back 3 min after its reset" in e["text"] for e in w.events),
     a,
 )
-a, w = caused("persistent", lambda t: "radio" if t < 90 else "absent", until=1200, on_wedge="reboot", reach="reboot")
+a, w = caused("persistent", lambda t: "radio" if t < 90 else "join", until=1200, on_wedge="reboot", reach="reboot")
 check("  the radio back but the network not: no reboot", "reboot" not in [x for _, x in a], a)
 a, w = caused("persistent", "radio", until=1200, on_wedge="reboot", reach="radio")
 check(
@@ -708,7 +708,8 @@ check(
     "  the network in NetworkManager's last scan: join; not in it: absent; no scan list or no profile: can't tell",
     U.outage_cause("wlan0", False, None, True, True, None, None, "Home", run=scan("Other\nHome\n")) == "join"
     and U.outage_cause("wlan0", False, None, True, True, None, None, "Home", run=scan("Other\n")) == "absent"
-    and U.outage_cause("wlan0", False, None, True, True, None, None, "Home", run=scan("", 10)) is None
+    and U.outage_cause("wlan0", False, None, True, True, None, None, "Home", run=scan("Error: scan failed", 10))
+    == "radio"
     and U.outage_cause("wlan0", False, None, True, True, None, None, "") is None,
 )
 check(
@@ -2145,11 +2146,16 @@ try:
     # The driver resetting its own device takes the interface away while it works (lyra-tft, 2026-11-09 12:09 and
     # 23:04: the watchdog reset the radio on top of it in the same second).
     _real_own = U.own_reset
+    from irate_box.root import radio as _R2149
+
+    _real_driver_reset = _R2149.driver_reset
     U.own_reset = lambda driver=None: 2.0
+    _R2149.driver_reset = lambda driver=None, **k: ("m", 2.0)
     calls.clear()
     gone = U.Link("wlan0", chosen, dry=True)
     gone.radio_seen = {"driver": "aic8800_fdrv", "usb": {"port": "1-1.1"}}
     obs = gone.look(1000, chosen, Watcher())
+    _R2149.driver_reset = _real_driver_reset
     check(
         "  gone during the driver's own reset: no wedge, no cause yet, the reset's age passed on; still no tool asked",
         obs["driver_reset"] == 2.0 and obs["wedged"] is None and obs["cause"] is None and calls == [("busy",)],
@@ -2512,7 +2518,7 @@ for wedge, follows in (("reboot", [(780, "reboot")]), ("radio", [(1200, "radio")
 
 # The radio comes back from its reset, but the network does not: the steps passed over for the radio come after all.
 for wedge in ("radio", "reboot"):
-    for then in ("absent", "join", "gateway"):
+    for then in ("join", "gateway"):
         w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": wedge})))
         a = [(t, x) for t in range(0, 300, 60) for x in w.tick(t, down | {"cause": "radio"})]
         a += [
@@ -2963,6 +2969,1396 @@ wlink.dry = True
 wlink._learn_reset(3000.0 + U.RADIO_WAIT + 1)
 check(
     "  a dry run learns nothing", RC.stored({**wlink.radio_seen, "iface": "wlan0"})["reset-recovery"]["value"] == "no"
+)
+
+# --- uplink watchdog: failed radio verdict, driver errors, and a gone adapter ---
+try:
+    ev = U.wedge_evidence(
+        "wlan0",
+        "networkmanager",
+        None,
+        [],
+        [{"at": 900, "iface": "wlan0", "kind": "recovered", "text": "the radio is back"}],
+        1000,
+        driver="aic8800_fdrv",
+        port="2-1.1",
+        kernel=["Dec 29 03:18:00 box kernel: cmd queue crashed"],
+    )
+except TypeError as exc:
+    ev = f"TypeError: {exc}"
+check(
+    "fresh kernel driver errors rule out absent even after crash watch says recovered",
+    isinstance(ev, str) and "driver errors" in ev and "cmd queue crashed" in ev,
+    ev,
+)
+try:
+    failed_scan = U.outage_cause(
+        "wlan0", False, None, True, True, None, None, "home", run=scan("Error: scan failed", 10)
+    )
+except (AttributeError, KeyError, TypeError) as exc:
+    failed_scan = f"{type(exc).__name__}: {exc}"
+check(
+    "outage_cause: a failed scan is radio; an empty scan with no errors and a real absent network stay absent",
+    failed_scan == "radio"
+    and U.outage_cause("wlan0", False, None, True, True, None, None, "home", run=scan("")) == "absent"
+    and U.outage_cause("wlan0", False, None, True, True, None, None, "home", run=scan("Other\n")) == "absent",
+    failed_scan,
+)
+w = U.Watch(U.effective(C("brisk/reconnect", 1)))
+sequence = (
+    (0, "radio"),
+    (60, "radio"),
+    (120, "absent"),
+    (180, "absent"),
+    (240, "join"),
+    (300, "join"),
+    (360, "radio"),
+    (420, "radio"),
+    (480, "absent"),
+    (540, "absent"),
+)
+acts = []
+seq_err = None
+try:
+    for t, c in sequence:
+        acts += [
+            (t, x)
+            for x in w.tick(
+                t,
+                {"link": False, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9, "cause": c},
+            )
+        ]
+except (AttributeError, KeyError, TypeError) as exc:
+    seq_err = exc
+cause_events = [(e["at"], e.get("step"), e["text"]) for e in w.events if e["kind"] == "cause"]
+check(
+    "before a radio reset, a failed radio verdict stays through absent scans, and join can clear it",
+    seq_err is None
+    and w.outage
+    and w.outage.get("cause") == "radio"
+    and not any(e.get("step") == "absent" for e in w.events if e["kind"] == "cause")
+    and any(e.get("step") == "join" for e in w.events if e["kind"] == "cause")
+    and not any(x == "radio" for _, x in acts)
+    and not any("not in range" in e["text"] for e in w.events),
+    (seq_err, w.outage and w.outage.get("cause"), cause_events, acts),
+)
+
+
+class _NoOld:
+    def take(self, *a, **k):
+        return []
+
+
+def _sys_tree(usb=(), interfaces=(), board=None, power_name=None):
+    root = Path(tempfile.mkdtemp(prefix="uplink-gone-"))
+    (root / "bus/usb/devices").mkdir(parents=True)
+    (root / "class/net").mkdir(parents=True)
+    for port, vid, pid in usb:
+        d = root / "bus/usb/devices" / port
+        d.mkdir(parents=True)
+        (d / "idVendor").write_text(vid + "\n")
+        (d / "idProduct").write_text(pid + "\n")
+    for name, port, driver, up in interfaces:
+        n = root / "class/net" / name
+        n.mkdir(parents=True)
+        (n / "carrier").write_text("1\n" if up else "0\n")
+        (n / "operstate").write_text("up\n" if up else "down\n")
+        dev = root / "bus/usb/devices" / port / f"{port}:1.0"
+        (dev / "net" / name).mkdir(parents=True, exist_ok=True)
+        drv = root / "bus/usb/drivers" / driver
+        drv.mkdir(parents=True, exist_ok=True)
+        (dev / "driver").symlink_to(drv)
+        (n / "device").symlink_to(dev)
+    if board:
+        (root / "firmware/devicetree/base").mkdir(parents=True, exist_ok=True)
+        (root / "firmware/devicetree/base/model").write_text(board + "\x00")
+    if power_name:
+        (root / "class/rfkill/rfkill0").mkdir(parents=True, exist_ok=True)
+        (root / "class/rfkill/rfkill0/name").write_text(power_name + "\n")
+        (root / "class/rfkill/rfkill0/soft").write_text("0\n")
+    return root
+
+
+def _mods_tree(lines="updates/dkms/aic8800_fdrv_usb.ko: updates/dkms/aic_load_fw_usb.ko\n"):
+    root = Path(tempfile.mkdtemp(prefix="uplink-mods-"))
+    (root / os.uname().release).mkdir(parents=True)
+    if lines is not None:
+        (root / os.uname().release / "modules.dep").write_text(lines)
+    return root
+
+
+_empty_net = Path(tempfile.mkdtemp(prefix="uplink-gone-net-"))
+_saved_gone = (
+    U.SYS_NET,
+    R.SYS,
+    R.MODULES,
+    U.own_reset,
+    U.busy,
+    getattr(U, "recent_kernel", None),
+    getattr(R, "CHIP_POWER", None),
+)
+
+
+def _gone_look(root, seen, errs=()):
+    U.SYS_NET = _empty_net
+    R.SYS = root
+    U.own_reset = lambda driver=None: None
+    U.busy = lambda: None
+    U.recent_kernel = lambda **k: list(errs)
+    link = U.Link("wlan1", U.validate({}), dry=True)
+    link.kind = "wifi"
+    link.radio_seen = seen
+    link.w.outage = {
+        "radio_tried": 900.0,
+        "cause": "radio",
+        "done": ["radio"],
+        "held": [],
+        "skipped": [],
+        "since": 100.0,
+        "declared": 120.0,
+        "next_reconnect": None,
+        "gap": 300,
+        "flapping": False,
+    }
+    return link.look(1000, U.validate({}), _NoOld())
+
+
+try:
+    R.MODULES = _mods_tree()
+    seen = {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.2", "product": "Radio"}}
+    obs_storage = _gone_look(_sys_tree(usb=[("2-1.2", "1111", "2222")]), seen)
+    obs_nodrv = _gone_look(_sys_tree(usb=[("2-1.2", "1111", "3333")]), seen)
+    obs_absent = _gone_look(_sys_tree(), seen)
+    old_chip = dict(R.CHIP_POWER)
+    try:
+        R.CHIP_POWER = {("Test Board", "1111:3333"): "wifi_power"}
+        obs_powered = _gone_look(_sys_tree(board="Test Board", power_name="wifi_power"), seen)
+    finally:
+        R.CHIP_POWER = old_chip
+    obs_crashed = _gone_look(
+        _sys_tree(usb=[("2-1.2", "1111", "3333")]),
+        seen,
+        ["Dec 29 03:18:00 box kernel: cmd queue crashed"],
+    )
+finally:
+    (
+        U.SYS_NET,
+        R.SYS,
+        R.MODULES,
+        U.own_reset,
+        U.busy,
+        _old_recent_kernel,
+        _old_chip_power,
+    ) = _saved_gone
+    if _old_recent_kernel is None:
+        delattr(U, "recent_kernel")
+    if _old_chip_power is not None:
+        R.CHIP_POWER = _old_chip_power
+check(
+    "an adapter gone after one failed reset: a changed USB id with no radio driver or no device at the port is gone; "
+    "the same USB id and a powered radio are failed radios",
+    obs_storage.get("cause") == "gone"
+    and "radio" not in obs_storage.get("can", ())
+    and obs_storage.get("wedged") is None
+    and obs_nodrv.get("cause") == "radio"
+    and "radio" in obs_nodrv.get("can", ())
+    and obs_absent.get("cause") == "gone"
+    and obs_powered.get("cause") == "radio"
+    and "radio" in obs_powered.get("can", ()),
+    (
+        obs_storage.get("cause"),
+        obs_storage.get("can"),
+        obs_nodrv.get("cause"),
+        obs_absent.get("cause"),
+        obs_powered.get("cause"),
+        obs_crashed.get("cause"),
+    ),
+)
+check(
+    "a crashed driver whose interface is gone stays a failed radio, with the fresh driver errors",
+    obs_crashed.get("cause") == "radio"
+    and "radio" in obs_crashed.get("can", ())
+    and "cmd queue crashed" in (obs_crashed.get("wedged") or ""),
+    obs_crashed,
+)
+
+gone_obs = {
+    "link": False,
+    "drops": [],
+    "can": {"reboot"},
+    "guests": 0,
+    "uptime": 1e9,
+    "cause": "gone",
+}
+w = U.Watch(U.effective(U.validate({"pace": "brisk", "reach": "reboot"})))
+gone_err = None
+try:
+    acts1 = [x for t in range(0, 400, 60) for x in w.tick(t, gone_obs | {"others_up": ["wlan0"]})]
+    w.tick(460, {"link": True, "gateway": True, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9})
+    cleared = w.outage is None
+    acts2 = [x for t in range(520, 920, 60) for x in w.tick(t, gone_obs | {"others_up": ["wlan0"]})]
+except (AttributeError, KeyError, TypeError) as exc:
+    gone_err, acts1, acts2, cleared = exc, [], [], False
+gone_said = [e for e in w.events if e["kind"] == "cause" and e.get("step") == "gone"]
+check(
+    "a gone adapter is watched, takes no steps while another link works, is said once, and is cleared when it returns",
+    gone_err is None
+    and acts1 == []
+    and acts2 == []
+    and cleared
+    and len(gone_said) == 2
+    and all("adapter" in e["text"] and "waiting" in e["text"] for e in gone_said),
+    (gone_err, acts1, acts2, cleared, [(e["at"], e["text"]) for e in gone_said]),
+)
+w = U.Watch(U.effective(U.validate({"pace": "brisk", "reach": "reboot"})))
+gone_err = None
+acts = []
+try:
+    for t in range(0, 7200, 60):
+        acts += [(t, x) for x in w.tick(t, gone_obs)]
+except (AttributeError, KeyError, TypeError) as exc:
+    gone_err = exc
+check(
+    "a gone adapter when nothing else works: the owner's reboot step, once",
+    gone_err is None and [x for _, x in acts].count("reboot") == 1 and set(x for _, x in acts) == {"reboot"},
+    (gone_err, acts),
+)
+w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot"})))
+gone_err = None
+acts = []
+try:
+    for t in range(0, 3 * 3600, 60):
+        cause = "radio" if not any(x == "radio" for _, x in acts) else "gone"
+        acts += [
+            (t, x)
+            for x in w.tick(
+                t,
+                {
+                    "link": False,
+                    "drops": [],
+                    "can": ALL,
+                    "guests": 0,
+                    "uptime": 1e9,
+                    "cause": cause,
+                    "others_up": ["wlan0"],
+                },
+            )
+        ]
+except (AttributeError, KeyError, TypeError) as exc:
+    gone_err = exc
+check(
+    "an adapter that leaves after one failed reset is not reset again over the three reset times",
+    gone_err is None and [x for _, x in acts].count("radio") == 1 and "reboot" not in [x for _, x in acts],
+    (gone_err, acts),
+)
+
+_saved_guard = (R.SYS, R.MODULES, R.AP_RECORD, R._port_reset, getattr(R, "_back", None))
+
+
+def _guard_reset(root, iface, port, down=()):
+    R.SYS = root
+    R.MODULES = Path(tempfile.mkdtemp(prefix="uplink-mods-"))
+    R.AP_RECORD = R.MODULES / "ap.json"
+    ports = []
+    R._port_reset = lambda target: ports.append(target)
+    R._back = lambda *a, **k: False
+    ran = []
+
+    def frun(*cmd, timeout=60):
+        ran.append(" ".join(cmd))
+        if cmd[:3] == ("systemctl", "is-active", "--quiet"):
+            return 0, ""
+        return 0, ""
+
+    (root / "module" / "aic8800_fdrv").mkdir(parents=True, exist_ok=True)
+    try:
+        said = R.reset(iface, port, "aic8800_fdrv", "Radio", run=frun, sleep=lambda s: None, wait=1, down=down)
+    except TypeError as exc:
+        said = f"TypeError: {exc}"
+    return said, ran, ports
+
+
+try:
+    root = _sys_tree(
+        usb=[("2-1.1", "1111", "3333"), ("2-1.2", "1111", "4444")],
+        interfaces=[("wlan0", "2-1.1", "aic8800_fdrv", True)],
+    )
+    said_shared, ran_shared, ports_shared = _guard_reset(root, "wlan1", "2-1.2")
+    root = _sys_tree(
+        usb=[("2-1.2", "1111", "4444")],
+        interfaces=[("ap0", "2-1.2", "aic8800_fdrv", True)],
+    )
+    said_same, ran_same, _ports_same = _guard_reset(root, "wlan1", "2-1.2")
+    root = _sys_tree(
+        usb=[("2-1.1", "1111", "3333"), ("2-1.2", "1111", "4444")],
+        interfaces=[("ap0", "2-1.1", "aic8800_fdrv", True)],
+    )
+    said_hot, ran_hot, _ports_hot = _guard_reset(root, "wlan1", "2-1.2")
+    root = _sys_tree(
+        usb=[("2-1.1", "1111", "3333"), ("2-1.2", "1111", "4444")],
+        interfaces=[("wlan0", "2-1.1", "aic8800_fdrv", True)],
+    )
+    said_down, ran_down, _ports_down = _guard_reset(root, "wlan1", "2-1.2", down=("wlan0",))
+    root = _sys_tree(
+        usb=[("2-1", "0000", "0000"), ("2-1.1", "1111", "3333")],
+        interfaces=[("wlan0", "2-1.1", "aic8800_fdrv", True)],
+    )
+    said_hub, ran_hub, ports_hub = _guard_reset(root, "wlan1", "2-1.2")
+finally:
+    R.SYS, R.MODULES, R.AP_RECORD, R._port_reset = _saved_guard[:4]
+    if _saved_guard[4] is not None:
+        R._back = _saved_guard[4]
+    elif hasattr(R, "_back"):
+        delattr(R, "_back")
+check(
+    "the radio reset reloads a shared driver only when no other device on it is working",
+    "TypeError:" not in said_shared
+    and ports_shared == ["2-1.2"]
+    and not any(c.startswith("rmmod") for c in ran_shared)
+    and "not reloaded" in said_shared
+    and "wlan0" in said_shared
+    and any(c.startswith("rmmod") for c in ran_same)
+    and "not reloaded" not in said_same
+    and not any(c.startswith("rmmod") for c in ran_hot)
+    and "not reloaded" in said_hot
+    and "ap0" in said_hot
+    and any(c.startswith("rmmod") for c in ran_down)
+    and "not reloaded" not in said_down,
+    (said_shared, ports_shared, ran_shared, said_same, said_hot, said_down),
+)
+check(
+    "  another working device under the hub stops the hub reset too, and it is said",
+    "TypeError:" not in said_hub
+    and ports_hub == []
+    and not any(c.startswith("rmmod") for c in ran_hub)
+    and ("not reset" in said_hub or "not reloaded" in said_hub)
+    and "wlan0" in said_hub,
+    (said_hub, ports_hub, ran_hub),
+)
+
+# A radio verdict clears after a reset that worked, when the network really is out of range.
+w = U.Watch(U.effective(U.validate({})), events=[], reboots=[])
+base = {
+    "link": False,
+    "gateway": None,
+    "guests": 0,
+    "can": {"reconnect", "restart", "radio", "reboot"},
+    "hold_until": 0,
+    "owner_off": False,
+    "shared_radio": False,
+    "driver_reset": None,
+    "others_up": [],
+    "is_uplink": True,
+}
+steps = []
+start_t = 1_800_000_000
+for k in range(0, 6 * 3600, 60):
+    o = dict(base)
+    if k < 1500:
+        o.update(wedged="cmd queue crashed", cause="radio")
+    else:
+        o.update(wedged=None, cause="absent")
+    for a in w.tick(start_t + k, o) or []:
+        steps.append((k // 60, a))
+check(
+    "a radio verdict clears after a reset that worked when the network is truly out of range",
+    (w.outage or {}).get("cause") == "absent"
+    and sum(1 for _, a in steps if a == "radio") == 1
+    and not any("reboot" in str(a) for _, a in steps),
+    ((w.outage or {}).get("cause"), steps[:40], sum(1 for _, a in steps if a == "radio")),
+)
+# A changed USB id is still the radio when its firmware loader or driver is bound to it; storage mode is gone.
+mods = Path(tempfile.mkdtemp(prefix="uplink-mods-"))
+(mods / os.uname().release).mkdir(parents=True)
+(mods / os.uname().release / "modules.dep").write_text(
+    "updates/dkms/aic8800_fdrv_usb.ko: updates/dkms/aic_load_fw_usb.ko\n"
+)
+_saved_loader = (
+    U.SYS_NET,
+    R.SYS,
+    R.MODULES,
+    U.own_reset,
+    U.busy,
+    getattr(U, "recent_kernel", None),
+)
+try:
+    R.MODULES = mods
+    seen = {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.2", "product": "Radio"}}
+    obs_loader = _gone_look(
+        _sys_tree(usb=[("2-1.2", "1111", "2222")], interfaces=[("wlan1", "2-1.2", "aic_load_fw", True)]),
+        seen,
+    )
+    obs_storage_drv = _gone_look(
+        _sys_tree(usb=[("2-1.2", "1111", "2222")], interfaces=[("wlan1", "2-1.2", "usb-storage", True)]),
+        seen,
+    )
+finally:
+    U.SYS_NET, R.SYS, R.MODULES, U.own_reset, U.busy, _old_k = _saved_loader
+    if _old_k is None:
+        delattr(U, "recent_kernel")
+check(
+    "a changed USB id bound to the radio's driver or a dependency is a failed radio; bound to storage is gone",
+    obs_loader.get("cause") == "radio"
+    and "radio" in obs_loader.get("can", ())
+    and obs_storage_drv.get("cause") == "gone",
+    (obs_loader.get("cause"), obs_loader.get("can"), obs_storage_drv.get("cause")),
+)
+nm_restart = U.outage_cause(
+    "wlan0", False, None, True, True, None, None, "home", run=scan("Error: NetworkManager is not running.", 10)
+)
+scan_failed = U.outage_cause("wlan0", False, None, True, True, None, None, "home", run=scan("Error: scan failed", 10))
+scan_refusals = [
+    U.outage_cause(
+        "wlan0",
+        False,
+        None,
+        True,
+        True,
+        None,
+        None,
+        "home",
+        run=scan("Error: Scanning not allowed immediately following previous scan.", 10),
+    ),
+    U.outage_cause(
+        "wlan0",
+        False,
+        None,
+        True,
+        True,
+        None,
+        None,
+        "home",
+        run=scan("Error: Scanning not allowed while already scanning.", 10),
+    ),
+]
+check(
+    "a failed nmcli command and harmless scan refusals are not radio; a failed scan is radio",
+    nm_restart is None and scan_failed == "radio" and all(x is None for x in scan_refusals),
+    (nm_restart, scan_failed, scan_refusals),
+)
+ns = __import__("types").SimpleNamespace
+links_for_down = {
+    "wlan0": ns(w=ns(outage={"since": 1}), healthy=lambda: False),
+    "wlan1": ns(w=ns(outage=None, misses=1), healthy=lambda: False),
+    "wlan2": ns(w=ns(outage=None, misses=0), healthy=lambda: True),
+}
+try:
+    listed_down = U.known_down(links_for_down, "wlan3")
+except (AttributeError, KeyError, TypeError) as exc:
+    listed_down = exc
+check(
+    "known_down lists only links with a declared outage, not one with a missed check",
+    listed_down == ["wlan0"],
+    listed_down,
+)
+
+real_kernel_errors = [
+    "Dec 29 03:18:00 box kernel: AICWFDBG(LOGERROR)        cmd queue crashed",
+    "Dec 29 03:18:01 box kernel: cmd_mgr_queue cmd timed-out cmd_mgr->queue_sz:1",
+    "Dec 29 03:18:02 box kernel: aicbsp: error -110",
+]
+try:
+    quiet_wedge = U.wedge_evidence(
+        "wlan1",
+        "networkmanager",
+        None,
+        [],
+        [],
+        1000,
+        driver="aic8800_fdrv",
+        port="2-1.1",
+        kernel=real_kernel_errors,
+        working=True,
+    )
+    loud_wedge = U.wedge_evidence(
+        "wlan1",
+        "networkmanager",
+        None,
+        [],
+        [],
+        1000,
+        driver="aic8800_fdrv",
+        port="2-1.1",
+        kernel=real_kernel_errors,
+        working=False,
+    )
+    named_iface = U.wedge_evidence(
+        "wlan1",
+        "networkmanager",
+        None,
+        [],
+        [],
+        1000,
+        driver="aic8800_fdrv",
+        port="2-1.1",
+        kernel=["Dec 29 03:18:00 box kernel: wlan1: error -110"],
+        working=True,
+    )
+    named_port = U.wedge_evidence(
+        "wlan1",
+        "networkmanager",
+        None,
+        [],
+        [],
+        1000,
+        driver="aic8800_fdrv",
+        port="2-1.1",
+        kernel=["Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+        working=True,
+    )
+except TypeError as exc:
+    quiet_wedge = loud_wedge = named_iface = named_port = f"TypeError: {exc}"
+check(
+    "a working adapter is not failed by driver-only kernel errors; a down one is; interface or port lines still count",
+    quiet_wedge is None
+    and isinstance(loud_wedge, str)
+    and "3 driver errors" in loud_wedge
+    and isinstance(named_iface, str)
+    and "driver errors" in named_iface
+    and isinstance(named_port, str)
+    and "driver errors" in named_port,
+    (quiet_wedge, loud_wedge, named_iface, named_port),
+)
+check(
+    "fresh_driver_errors docstring says kernel errors carry no interface name",
+    "interface name" in (getattr(U, "fresh_driver_errors", None).__doc__ or ""),
+    getattr(U, "fresh_driver_errors", None).__doc__,
+)
+kernel_calls = []
+_saved_kernel = (U.SYS_NET, R.SYS, U.own_reset, U.busy, getattr(U, "recent_kernel", None))
+try:
+    root = _sys_tree(usb=[("2-1.2", "1111", "3333")])
+    U.SYS_NET = _empty_net
+    R.SYS = root
+    U.own_reset = lambda driver=None: None
+    U.busy = lambda: None
+    U.recent_kernel = lambda **k: kernel_calls.append(k) or []
+    link = U.Link("wlan1", U.validate({}), dry=True)
+    link.kind = "wifi"
+    link.radio_seen = {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.2", "product": "Radio"}}
+    link.w.outage = {
+        "radio_tried": 900.0,
+        "cause": "radio",
+        "done": ["radio"],
+        "held": [],
+        "skipped": [],
+        "since": 100.0,
+        "declared": 120.0,
+        "next_reconnect": None,
+        "gap": 300,
+        "flapping": False,
+    }
+    try:
+        obs_kernel = link.look(1000, U.validate({}), _NoOld(), kernel=["Dec 29 03:18:00 box kernel: cmd queue crashed"])
+    except TypeError as exc:
+        obs_kernel = {"error": str(exc)}
+finally:
+    U.SYS_NET, R.SYS, U.own_reset, U.busy, _old_k2 = _saved_kernel
+    if _old_k2 is None:
+        delattr(U, "recent_kernel")
+check(
+    "Link.look takes the pass's kernel lines without calling journalctl again",
+    "error" not in obs_kernel and kernel_calls == [] and "cmd queue crashed" in (obs_kernel.get("wedged") or ""),
+    (obs_kernel, kernel_calls),
+)
+
+# The incident board: the board power line feeds one chip, the one CHIP_POWER names for that model and line.
+from irate_box.root import rfkill as RF
+
+_saved_incident = (R.SYS, R.MODULES, R.AP_RECORD, dict(R.CHIP_POWER), dict(RF.POWER_LINES))
+STICK = {"id": "2222:4444", "port": "2-1.2", "product": "Stick"}
+CHIP = {"id": "1111:3333", "port": "2-1.1", "product": "Builtin"}
+
+
+def _incident_tree(stick=None, builtin=True, switch=True, interfaces=()):
+    usb = [("2-1", "0000", "0000")]
+    if builtin:
+        usb.append(("2-1.1", "1111", "3333"))
+    if stick:
+        usb.append(("2-1.2", stick[:4], stick[5:]))
+    return _sys_tree(
+        usb=usb,
+        interfaces=interfaces,
+        board="Test Board",
+        power_name="wifi_power" if switch else None,
+    )
+
+
+try:
+
+    def _pow_switch(*a, **k):
+        try:
+            return R._power_switch(*a, **k)
+        except TypeError as exc:
+            return f"TypeError: {exc}"
+
+    R.MODULES = _mods_tree()
+    R.AP_RECORD = R.MODULES / "ap.json"
+    R.CHIP_POWER = {("Test Board", "1111:3333"): "wifi_power"}
+    RF.POWER_LINES = {"Test Board": "wifi_power"}
+    R.SYS = _incident_tree(stick="2222:5555")
+    storage_left = R.adapter_left(STICK, "aic8800_fdrv")
+    storage_switch = _pow_switch("2-1.2", gone=True, usb_id=STICK["id"])
+    storage_switch_no_id = _pow_switch("2-1.2", gone=True)
+    R.SYS = _incident_tree(stick=None)
+    unplugged_left = R.adapter_left(STICK, "aic8800_fdrv")
+    unplugged_switch = _pow_switch("2-1.2", gone=True, usb_id=STICK["id"])
+    unplugged_switch_no_id = _pow_switch("2-1.2", gone=True)
+    switch_seen = []
+    try:
+        R.reset(
+            "wlan1",
+            "2-1.2",
+            "aic8800_fdrv",
+            "Stick",
+            usb_id=STICK["id"],
+            run=lambda *a, **k: (0, ""),
+            sleep=lambda s: switch_seen.append(s),
+            wait=1,
+        )
+    except TypeError as exc:
+        switch_seen.append(str(exc))
+    R.SYS = _incident_tree(stick="2222:4444", builtin=False)
+    chip_left = R.adapter_left(CHIP, "aic8800_fdrv")
+    chip_switch = _pow_switch("2-1.1", gone=True, usb_id=CHIP["id"])
+    R.SYS = _incident_tree(stick="2222:4444", builtin=False, switch=False)
+    chip_left_no_switch = R.adapter_left(CHIP, "aic8800_fdrv")
+    R.SYS = _incident_tree(
+        stick="2222:4444",
+        builtin=False,
+        interfaces=[("wlan1", "2-1.2", "aic8800_fdrv", True)],
+    )
+    power_seen = []
+
+    def power_sleep(seconds):
+        power_seen.append((R.SYS / "class/rfkill/rfkill0" / "soft").read_text())
+
+    try:
+        _pback, power_said = R.power_cycle(
+            "wlan0",
+            "2-1.1",
+            usb_id=CHIP["id"],
+            driver="aic8800_fdrv",
+            run=lambda *a, **k: (0, ""),
+            sleep=power_sleep,
+            wait=1,
+        )
+    except TypeError as exc:
+        power_said = f"TypeError: {exc}"
+finally:
+    R.SYS, R.MODULES, R.AP_RECORD, _old_chip_power, _old_power_lines = _saved_incident
+    R.CHIP_POWER = _old_chip_power
+    RF.POWER_LINES = _old_power_lines
+check(
+    "the incident board: the stick's storage or unplugged state is gone and never switches the built-in chip's line; "
+    "the built-in chip is never gone even without a switch, and power_cycle may switch its line beside a working stick",
+    bool(storage_left)
+    and storage_switch is None
+    and storage_switch_no_id is None
+    and bool(unplugged_left)
+    and unplugged_switch is None
+    and unplugged_switch_no_id is None
+    and R.POWER_OFF not in switch_seen
+    and chip_left is None
+    and chip_switch is not None
+    and chip_left_no_switch is None
+    and bool(power_seen)
+    and power_seen[0] == "1"
+    and "power switched" in power_said,
+    (
+        storage_left,
+        storage_switch,
+        storage_switch_no_id,
+        unplugged_left,
+        unplugged_switch,
+        unplugged_switch_no_id,
+        switch_seen,
+        chip_left,
+        bool(chip_switch),
+        chip_left_no_switch,
+        power_seen,
+        power_said,
+    ),
+)
+
+_saved_m4 = (R.MODULES, R.SYS)
+try:
+    R.SYS = _sys_tree(
+        usb=[("2-1.2", "1111", "2222")],
+        interfaces=[("wlan1", "2-1.2", "aic_load_fw", True)],
+    )
+    loader_usb = {"id": "1111:3333", "port": "2-1.2", "product": "Radio"}
+    R.MODULES = _mods_tree(None)
+    missing_dep = R.adapter_left(loader_usb, "aic8800_fdrv")
+    R.MODULES = _mods_tree("kernel/net/other.ko:\n")
+    no_driver_line = R.adapter_left(loader_usb, "aic8800_fdrv")
+    R.MODULES = _mods_tree(
+        "updates/aic8800_fdrv_usb.ko: updates/dep1.ko\nupdates/dep1.ko: updates/aic_load_fw_usb.ko\n"
+    )
+    indirect_dep = R.adapter_left(loader_usb, "aic8800_fdrv")
+finally:
+    R.MODULES, R.SYS = _saved_m4
+check(
+    "without modules.dep, without a driver line, or with an indirect loader dependency, adapter_left cannot call it gone",
+    missing_dep is None and no_driver_line is None and indirect_dep is None,
+    (missing_dep, no_driver_line, indirect_dep),
+)
+sub_wrong = [
+    U.fresh_driver_errors(
+        ["Dec 29 03:18:00 box kernel: usb 1-1.10: reset high-speed USB device"],
+        "wlan1",
+        driver="aic8800_fdrv",
+        port="1-1.1",
+        working=True,
+    ),
+    U.fresh_driver_errors(
+        ["Dec 29 03:18:00 box kernel: 11-1: error -110"],
+        "wlan1",
+        driver="aic8800_fdrv",
+        port="1-1",
+        working=True,
+    ),
+    U.fresh_driver_errors(
+        ["Dec 29 03:18:00 box kernel: wlan10: error -110"],
+        "wlan1",
+        driver="aic8800_fdrv",
+        port="1-1.2",
+        working=True,
+    ),
+]
+sub_ok = [
+    U.fresh_driver_errors(
+        ["Dec 29 03:18:00 box kernel: usb 1-1.1: reset high-speed USB device"],
+        "wlan1",
+        driver="aic8800_fdrv",
+        port="1-1.1",
+        working=True,
+    ),
+    U.fresh_driver_errors(
+        ["Dec 29 03:18:00 box kernel: 1-1.1:1.0: error -110"],
+        "wlan1",
+        driver="aic8800_fdrv",
+        port="1-1.1",
+        working=True,
+    ),
+    U.fresh_driver_errors(
+        ["Dec 29 03:18:00 box kernel: usb 1-1.2: reset high-speed USB device"],
+        "wlan1",
+        driver="aic8800_fdrv",
+        port="1-1.2",
+        working=True,
+    ),
+]
+check(
+    "interface and port labels match whole words: 1-1.10, 11-1 and wlan10 do not blame 1-1.1, 1-1 or wlan1",
+    all(not x for x in sub_wrong) and all(len(x) == 1 for x in sub_ok),
+    (sub_wrong, sub_ok),
+)
+w = U.Watch(U.effective(C("brisk/reboot", 1, on_wedge="radio")))
+seq_steps = []
+for t_now, c_now, w_now in (
+    (1000, "radio", "cmd"),
+    (1060, "absent", None),
+    (1120, "radio", "cmd"),
+    (1180, "absent", None),
+):
+    seq_steps += [
+        (t_now, x)
+        for x in w.tick(
+            t_now,
+            {
+                "link": False,
+                "drops": [],
+                "can": ALL,
+                "guests": 0,
+                "uptime": 1e9,
+                "cause": c_now,
+                "wedged": w_now,
+            },
+        )
+    ]
+cause_steps = [(e["at"], e.get("step")) for e in w.events if e["kind"] == "cause"]
+check(
+    "after radio clears to absent, a new radio failure needs its own later reset before absent can clear it",
+    cause_steps == [(1000, "radio"), (1060, "absent"), (1120, "radio")]
+    and (w.outage or {}).get("cause") == "radio"
+    and any(x == "radio" for _, x in seq_steps),
+    (cause_steps, w.outage and w.outage.get("cause"), seq_steps),
+)
+ns = __import__("types").SimpleNamespace
+links_down = {
+    "wlan0": ns(w=ns(outage={"since": 1}), healthy=lambda: False),
+    "wlan1": ns(w=ns(outage={"since": 1}), healthy=lambda: True),
+    "wlan2": ns(w=ns(outage={"since": 1}), healthy=lambda: False),
+    "wlan3": ns(w=ns(outage=None, misses=1), healthy=lambda: False),
+}
+try:
+    down_after_look = U.known_down(links_down, "wlan0")
+except (AttributeError, KeyError, TypeError) as exc:
+    down_after_look = exc
+check(
+    "known_down drops a later-sorted link whose look this pass shows working, and one with only a missed check",
+    down_after_look == ["wlan2"],
+    down_after_look,
+)
+
+_saved_own6 = (
+    U.SYS_NET,
+    R.SYS,
+    R.driver_reset,
+    U.backend_of,
+    U.link_up,
+    U.gateway_of,
+    U.gateway_answers,
+    U.guests,
+    U.busy,
+    U.uptime,
+    U.shared_radio,
+    U.netinv.run,
+    U.netinv.device_facts,
+    U.own_reset,
+    U.recent_journal,
+    U.recent_kernel,
+    U.crashwatch_events,
+    U.run,
+    U.known_ssids,
+)
+net6 = Path(tempfile.mkdtemp(prefix="uplink-own-"))
+(net6 / "wlan0" / "phy80211").mkdir(parents=True)
+try:
+    U.SYS_NET = net6
+    R.SYS = _sys_tree()
+    U.backend_of = lambda i: "networkmanager"
+    U.link_up = lambda i: False
+    U.gateway_of = lambda i: None
+    U.gateway_answers = lambda i, gw: None
+    U.guests = lambda: 0
+    U.busy = lambda: None
+    U.uptime = lambda: 1e9
+    U.shared_radio = lambda i: False
+    U.netinv.run = lambda *a, **k: (0, "")
+    U.netinv.device_facts = lambda i: {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.1"}}
+    U.own_reset = lambda driver=None: 5.0
+    R.driver_reset = lambda driver=None, **k: ("m", 5.0)
+    U.recent_journal = lambda **k: []
+    U.recent_kernel = lambda **k: []
+    U.crashwatch_events = lambda: []
+    U.run = lambda *a, **k: (0, "")
+    U.known_ssids = lambda: {"home"}
+    link_own = U.Link("wlan0", U.validate({}), dry=True)
+    link_own.kind = "wifi"
+    link_own.w.misses = 1
+    obs_own = link_own.look(
+        1000,
+        U.validate({}),
+        _NoOld(),
+        kernel=["Dec 29 03:18:00 box kernel: wlan0: error -110"],
+    )
+finally:
+    (
+        U.SYS_NET,
+        R.SYS,
+        R.driver_reset,
+        U.backend_of,
+        U.link_up,
+        U.gateway_of,
+        U.gateway_answers,
+        U.guests,
+        U.busy,
+        U.uptime,
+        U.shared_radio,
+        U.netinv.run,
+        U.netinv.device_facts,
+        U.own_reset,
+        U.recent_journal,
+        U.recent_kernel,
+        U.crashwatch_events,
+        U.run,
+        U.known_ssids,
+    ) = _saved_own6
+check(
+    "during the driver's own reset on the normal path, no driver errors are taken or latched",
+    obs_own.get("driver_errors") is False and "driver errors" not in (obs_own.get("wedged") or ""),
+    obs_own,
+)
+
+_saved_a = (
+    U.SYS_NET,
+    R.SYS,
+    R.driver_reset,
+    U.backend_of,
+    U.link_up,
+    U.gateway_of,
+    U.gateway_answers,
+    U.guests,
+    U.busy,
+    U.uptime,
+    U.shared_radio,
+    U.netinv.run,
+    U.netinv.device_facts,
+    U.own_reset,
+    U.recent_journal,
+    U.recent_kernel,
+    U.crashwatch_events,
+    U.run,
+    U.known_ssids,
+)
+net_a = Path(tempfile.mkdtemp(prefix="uplink-own-a-"))
+(net_a / "wlan0" / "phy80211").mkdir(parents=True)
+try:
+    U.SYS_NET = net_a
+    R.SYS = _sys_tree()
+    U.backend_of = lambda i: "networkmanager"
+    U.link_up = lambda i: False
+    U.gateway_of = lambda i: None
+    U.gateway_answers = lambda i, gw: None
+    U.guests = lambda: 0
+    U.busy = lambda: None
+    U.uptime = lambda: 1e9
+    U.shared_radio = lambda i: False
+    U.netinv.run = lambda *a, **k: (0, "")
+    U.netinv.device_facts = lambda i: {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.1"}}
+    U.own_reset = lambda driver=None: 5.0
+    R.driver_reset = lambda driver=None, **k: ("m", 5.0)
+    U.recent_journal = lambda **k: []
+    U.recent_kernel = lambda **k: []
+    U.crashwatch_events = lambda: []
+    U.run = lambda *a, **k: (0, "")
+    U.known_ssids = lambda: {"home"}
+    link_a = U.Link("wlan0", U.validate({}), dry=True)
+    link_a.kind = "wifi"
+    link_a.w.misses = 1
+    link_a.look(
+        1005,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1002.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    U.own_reset = lambda driver=None: None
+    R.driver_reset = lambda driver=None, **k: (None, None)
+    obs_1095 = link_a.look(
+        1095,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1002.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    obs_1101 = link_a.look(
+        1101,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1100.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    w_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "radio", "sensitivity": 1})))
+    w_a.tick(
+        1000,
+        {
+            "link": False,
+            "drops": [],
+            "can": ALL,
+            "guests": 0,
+            "uptime": 1e9,
+            "cause": "radio",
+            "wedged": "cmd queue crashed",
+        },
+    )
+    w_a.tick(1095, dict(obs_1095, cause="radio", wedged=None))
+    latched = (w_a.outage or {}).get("driver_errors_after_reset") is True
+finally:
+    (
+        U.SYS_NET,
+        R.SYS,
+        R.driver_reset,
+        U.backend_of,
+        U.link_up,
+        U.gateway_of,
+        U.gateway_answers,
+        U.guests,
+        U.busy,
+        U.uptime,
+        U.shared_radio,
+        U.netinv.run,
+        U.netinv.device_facts,
+        U.own_reset,
+        U.recent_journal,
+        U.recent_kernel,
+        U.crashwatch_events,
+        U.run,
+        U.known_ssids,
+    ) = _saved_a
+check(
+    "own-reset grace expiry: reset lines before the grace end are not fresh errors or latched; errors after it count",
+    obs_1095.get("driver_errors") is False
+    and obs_1095.get("wedged") is None
+    and not latched
+    and obs_1101.get("driver_errors") is True
+    and "driver errors" in (obs_1101.get("wedged") or ""),
+    (
+        obs_1095.get("driver_errors"),
+        obs_1095.get("wedged"),
+        latched,
+        obs_1101.get("driver_errors"),
+        obs_1101.get("wedged"),
+    ),
+)
+
+base_b = {"link": False, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9}
+w_b = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "radio", "on_wedge": "ladder", "sensitivity": 1})))
+acts_b = []
+acts_b += [(0, x) for x in w_b.tick(0, base_b | {"cause": "radio", "wedged": None, "driver_reset": 5.0})]
+acts_b += [
+    (100, x)
+    for x in w_b.tick(100, base_b | {"cause": "absent", "wedged": None, "driver_reset": None, "driver_errors": False})
+]
+check(
+    "a driver's own reset that worked clears radio on a clean absent scan before any radio reset",
+    (w_b.outage or {}).get("cause") == "absent" and not any(x == "radio" for _, x in acts_b),
+    (acts_b, w_b.outage),
+)
+w_b2 = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "radio", "on_wedge": "ladder", "sensitivity": 1})))
+acts_b2 = []
+acts_b2 += [(0, x) for x in w_b2.tick(0, base_b | {"cause": "radio", "wedged": None, "driver_reset": 5.0})]
+acts_b2 += [
+    (100, x)
+    for x in w_b2.tick(100, base_b | {"cause": "absent", "wedged": None, "driver_reset": None, "driver_errors": True})
+]
+check(
+    "  with fresh errors after the grace it stays radio",
+    (w_b2.outage or {}).get("cause") == "radio" and not any(x == "radio" for _, x in acts_b2),
+    (acts_b2, w_b2.outage),
+)
+_saved_c = (R.MODULES, R.SYS)
+try:
+    R.MODULES = _mods_tree(None)
+    R.SYS = _sys_tree()
+    c_absent = R.adapter_left({"id": "1111:3333", "port": "2-1.2", "product": "Radio"}, "aic8800_fdrv")
+finally:
+    R.MODULES, R.SYS = _saved_c
+check(
+    "an empty port at the remembered place is gone without modules.dep too",
+    bool(c_absent) and "no longer at USB" in str(c_absent),
+    c_absent,
+)
+
+base_r = {"link": False, "drops": [], "can": ALL, "guests": 0, "uptime": 1e9}
+w_r = U.Watch(U.effective(U.validate({"pace": "brisk", "reach": "reboot", "on_wedge": "radio", "sensitivity": 1})))
+acts_r = []
+acts_r += [(1000, x) for x in w_r.tick(1000, base_r | {"cause": "radio", "wedged": "cmd queue crashed"})]
+acts_r += [(1060, x) for x in w_r.tick(1060, base_r | {"cause": "radio", "wedged": None, "driver_errors": True})]
+latched_before = (w_r.outage or {}).get("driver_errors_after_reset") is True
+acts_r += [
+    (1120, x)
+    for x in w_r.tick(
+        1120,
+        base_r | {"cause": "radio", "wedged": None, "driver_reset": 5.0, "driver_errors": False},
+    )
+]
+latched_after_own = (w_r.outage or {}).get("driver_errors_after_reset") is True
+for t_r in (1200, *range(1260, 1701, 60)):
+    acts_r += [
+        (t_r, x)
+        for x in w_r.tick(
+            t_r,
+            base_r | {"cause": "absent", "wedged": None, "driver_reset": None, "driver_errors": False},
+        )
+    ]
+check(
+    "a driver's own reset clears the errors-since-reset latch; a clean absent scan clears radio with no needless reset",
+    latched_before
+    and not latched_after_own
+    and (w_r.outage or {}).get("cause") == "absent"
+    and not any(x == "radio" for t_r, x in acts_r if t_r > 1000),
+    (latched_before, latched_after_own, w_r.outage, acts_r),
+)
+w_r2 = U.Watch(U.effective(U.validate({"pace": "brisk", "reach": "reboot", "on_wedge": "radio", "sensitivity": 1})))
+acts_r2 = []
+acts_r2 += [(1000, x) for x in w_r2.tick(1000, base_r | {"cause": "radio", "wedged": "cmd queue crashed"})]
+acts_r2 += [(1060, x) for x in w_r2.tick(1060, base_r | {"cause": "radio", "wedged": None, "driver_errors": True})]
+acts_r2 += [
+    (1120, x)
+    for x in w_r2.tick(
+        1120,
+        base_r | {"cause": "radio", "wedged": None, "driver_reset": 5.0, "driver_errors": False},
+    )
+]
+acts_r2 += [
+    (1220, x)
+    for x in w_r2.tick(
+        1220,
+        base_r
+        | {
+            "cause": "radio",
+            "wedged": "1 driver errors recently: error -110",
+            "driver_reset": None,
+            "driver_errors": True,
+        },
+    )
+]
+for t_r in range(1260, 1561, 60):
+    acts_r2 += [
+        (t_r, x)
+        for x in w_r2.tick(
+            t_r,
+            base_r | {"cause": "absent", "wedged": None, "driver_reset": None, "driver_errors": False},
+        )
+    ]
+check(
+    "errors after the driver's own reset grace still keep the radio verdict",
+    (w_r2.outage or {}).get("cause") == "radio",
+    (w_r2.outage, acts_r2),
+)
+
+_saved_120 = (
+    U.SYS_NET,
+    R.SYS,
+    R.driver_reset,
+    U.backend_of,
+    U.link_up,
+    U.gateway_of,
+    U.gateway_answers,
+    U.guests,
+    U.busy,
+    U.uptime,
+    U.shared_radio,
+    U.netinv.run,
+    U.netinv.device_facts,
+    U.own_reset,
+    U.recent_journal,
+    U.recent_kernel,
+    U.crashwatch_events,
+    U.run,
+    U.known_ssids,
+)
+net_120 = Path(tempfile.mkdtemp(prefix="uplink-own-120-"))
+(net_120 / "wlan0" / "phy80211").mkdir(parents=True)
+reset_calls_120 = []
+
+
+def _fake_reset_100(driver=None, **k):
+    reset_calls_120.append(driver)
+    return ("m", 100.0)
+
+
+try:
+    U.SYS_NET = net_120
+    R.SYS = _sys_tree()
+    R.driver_reset = _fake_reset_100
+    U.backend_of = lambda i: "networkmanager"
+    U.link_up = lambda i: False
+    U.gateway_of = lambda i: None
+    U.gateway_answers = lambda i, gw: None
+    U.guests = lambda: 0
+    U.busy = lambda: None
+    U.uptime = lambda: 1e9
+    U.shared_radio = lambda i: False
+    U.netinv.run = lambda *a, **k: (0, "")
+    U.netinv.device_facts = lambda i: {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.1"}}
+    U.recent_journal = lambda **k: []
+    U.recent_kernel = lambda **k: []
+    U.crashwatch_events = lambda: []
+    U.run = lambda *a, **k: (0, "")
+    U.known_ssids = lambda: {"home"}
+    link_120 = U.Link("wlan0", U.validate({}), dry=True)
+    link_120.kind = "wifi"
+    link_120.w.misses = 1
+    obs_120_ok = link_120.look(
+        1100,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1005.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    obs_120_err = link_120.look(
+        1100,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1095.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    normal_calls = len(reset_calls_120)
+    reset_calls_120.clear()
+    U.SYS_NET = _empty_net
+    R.driver_reset = _fake_reset_100
+    link_120_missing = U.Link("wlan1", U.validate({}), dry=True)
+    link_120_missing.kind = "wifi"
+    link_120_missing.radio_seen = {"driver": "aic8800_fdrv", "usb": {"id": "1111:3333", "port": "2-1.1"}}
+    obs_120m_ok = link_120_missing.look(
+        1100,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1005.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    obs_120m_err = link_120_missing.look(
+        1100,
+        U.validate({}),
+        _NoOld(),
+        kernel=["1095.0 Dec 29 03:18:00 box kernel: usb 2-1.1: reset high-speed USB device"],
+    )
+    missing_calls = len(reset_calls_120)
+finally:
+    (
+        U.SYS_NET,
+        R.SYS,
+        R.driver_reset,
+        U.backend_of,
+        U.link_up,
+        U.gateway_of,
+        U.gateway_answers,
+        U.guests,
+        U.busy,
+        U.uptime,
+        U.shared_radio,
+        U.netinv.run,
+        U.netinv.device_facts,
+        U.own_reset,
+        U.recent_journal,
+        U.recent_kernel,
+        U.crashwatch_events,
+        U.run,
+        U.known_ssids,
+    ) = _saved_120
+check(
+    "first trouble look 100 s after the driver's own reset, normal path: reset line excluded, later error counts",
+    obs_120_ok.get("driver_errors") is False
+    and obs_120_ok.get("wedged") is None
+    and obs_120_err.get("driver_errors") is True
+    and "driver errors" in (obs_120_err.get("wedged") or "")
+    and normal_calls == 2,
+    (obs_120_ok.get("driver_errors"), obs_120_ok.get("wedged"), obs_120_err.get("driver_errors"), normal_calls),
+)
+check(
+    "first trouble look 100 s after the driver's own reset, missing-interface path: reset line excluded, later error counts",
+    obs_120m_ok.get("driver_errors") is False
+    and "driver errors" not in (obs_120m_ok.get("wedged") or "")
+    and obs_120m_err.get("driver_errors") is True
+    and "driver errors" in (obs_120m_err.get("wedged") or "")
+    and missing_calls == 2,
+    (
+        obs_120m_ok.get("driver_errors"),
+        obs_120m_ok.get("wedged"),
+        obs_120m_err.get("driver_errors"),
+        obs_120m_err.get("wedged"),
+        missing_calls,
+    ),
+)
+
+A_S = {"pace": "steady", "reach": "reboot", "sensitivity": 3, "on_wedge": "ladder", "retry": "steady"}
+w0_a = U.Watch(U.effective(U.validate(A_S)), events=[], reboots=[])
+w1_a = U.Watch(U.effective(U.validate(A_S)), events=[], reboots=[])
+rb_a = []
+w0_a.reboots = rb_a
+w1_a.reboots = rb_a
+base_a = {
+    "guests": 0,
+    "can": {"reconnect", "restart", "radio", "reboot"},
+    "uptime": 1e9,
+    "hold_until": 0,
+    "owner_off": False,
+    "shared_radio": False,
+    "driver_reset": None,
+    "drops": [],
+    "is_uplink": True,
+    "driver_errors": False,
+}
+t0_a = 1_800_000_000
+hist_a = []
+for s_a in range(0, 7200 + 1500 + 15, 15):
+    ok0_a = s_a < 7200
+    gone_a = s_a >= 1800
+    o1_a = base_a | {
+        "link": False,
+        "gateway": None,
+        "cause": "gone" if gone_a else "radio",
+        "wedged": None if gone_a else "gone",
+        "others_up": ["wlan0"] if s_a < 7200 + 120 else [],
+        "can": {"reboot"} if gone_a else {"radio", "reboot"},
+        "others_present": ["wlan0"],
+    }
+    o0_a = base_a | {
+        "link": ok0_a,
+        "gateway": ok0_a or None,
+        "cause": None if ok0_a else "radio",
+        "wedged": None if ok0_a else "cmd queue crashed",
+        "others_up": [],
+        "others_present": [] if gone_a else ["wlan1"],
+    }
+    for label_a, w_a_now, o_a in (("wlan0", w0_a, o0_a), ("wlan1", w1_a, o1_a)):
+        for a_a in w_a_now.tick(t0_a + s_a, o_a) or []:
+            hist_a.append((s_a, label_a, a_a))
+after0_a = [a for s_a, label_a, a in hist_a if label_a == "wlan0" and s_a >= 7200]
+order_a = []
+for a_a in after0_a:
+    if a_a not in order_a:
+        order_a.append(a_a)
+check(
+    "a gone adapter's reboot is held while another watched link has its adapter, whose own steps decide first",
+    "reconnect" in order_a
+    and "restart" in order_a
+    and "radio" in order_a
+    and order_a.index("reconnect") < order_a.index("restart") < order_a.index("radio")
+    and not any(a_a == "reboot" for _, _, a_a in hist_a),
+    (order_a, [(round((s - 7200) / 60, 1), iface, a) for s, iface, a in hist_a if s >= 7200]),
+)
+w_reason_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+gone_base_a = base_a | {
+    "link": False,
+    "gateway": None,
+    "cause": "gone",
+    "wedged": None,
+    "others_up": [],
+    "can": {"reboot"},
+    "others_present": ["wlan0"],
+}
+acts_reason_a = []
+for t_a in (0, 3600):
+    acts_reason_a += [(t_a, x) for x in w_reason_a.tick(t_a, gone_base_a)]
+held_reason_a = [e["text"] for e in w_reason_a.events if e["kind"] == "held" and e.get("step") == "reboot"]
+check(
+    "a gone adapter's held reboot says why and next_step agrees there is no reboot to take now",
+    not acts_reason_a
+    and w_reason_a.next_step(3600) is None
+    and held_reason_a
+    and all("wlan0" in x and "adapter" in x and "steps decide" in x for x in held_reason_a),
+    (acts_reason_a, w_reason_a.next_step(3600), held_reason_a),
+)
+w_hand_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+auto_hand_a = []
+for t_a in (0, 3600):
+    auto_hand_a += [(t_a, x) for x in w_hand_a.tick(t_a, gone_base_a)]
+hand_a = w_hand_a.by_hand(3601, gone_base_a, "reboot")
+check(
+    "a gone link's reboot asked by hand still goes while another watched link has an adapter, and the automatic one stays held",
+    not auto_hand_a and hand_a == (["reboot"], None),
+    (auto_hand_a, hand_a),
+)
+w_only_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+only_base_a = base_a | {
+    "link": False,
+    "gateway": None,
+    "cause": "gone",
+    "wedged": None,
+    "others_up": [],
+    "can": {"reboot"},
+    "others_present": [],
+}
+acts_only_a = []
+for t_a in range(0, 7200, 60):
+    acts_only_a += [(t_a, x) for x in w_only_a.tick(t_a, only_base_a)]
+check(
+    "a gone adapter that is the box's only watched link keeps its reboot, once for the absence",
+    [x for _, x in acts_only_a].count("reboot") == 1,
+    acts_only_a,
+)
+w_g0_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+w_g1_a = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "sensitivity": 1})))
+rb_gone_a = []
+w_g0_a.reboots = rb_gone_a
+w_g1_a.reboots = rb_gone_a
+acts_gone_a = []
+for t_a in range(0, 7200, 60):
+    for label_a, w_ga in (("wlan0", w_g0_a), ("wlan1", w_g1_a)):
+        acts_gone_a += [(t_a, label_a, x) for x in w_ga.tick(t_a, only_base_a)]
+check(
+    "all watched links gone together: one reboot, not one per link",
+    [x for _, _, x in acts_gone_a].count("reboot") == 1,
+    acts_gone_a,
 )
 
 print("\nfailures:", fails)

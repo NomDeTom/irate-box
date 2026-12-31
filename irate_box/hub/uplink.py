@@ -303,6 +303,7 @@ REBOOT_KINDS = ("hardware", "soft")
 NET_CAUSES = ("absent", "join", "gateway")
 CAUSE_WORDS = {
     "radio": "the radio has failed",
+    "gone": "the adapter has left",
     "cable": "no cable is plugged in, or the other end is off",
     "plugged": "the cable is back, but the link has not come up with it",
     "absent": "the network is not in range (the radio scans, and does not see it)",
@@ -1138,13 +1139,39 @@ class Watch:
         o, cause = self.outage, obs.get("cause")
         if obs.get("wedged") and cause is None:
             cause = "radio"
+        if o.get("cause") == "radio" and cause == "absent":
+            # An absent scan clears a failed radio after a radio reset for this failure (or a
+            # driver's own reset seen since it), with the interface back, a scan that ran without
+            # error, and no driver errors since that reset.
+            reset_ok = o.get("radio_since") is not None and (
+                (o.get("radio_tried") is not None and o["radio_tried"] >= o["radio_since"])
+                or (o.get("own_reset_seen") is not None and o["own_reset_seen"] >= o["radio_since"])
+            )
+            cleared = (
+                reset_ok
+                and not o.get("driver_errors_after_reset")
+                and not obs.get("wedged")
+                and not obs.get("driver_errors")
+                and obs.get("driver_reset") is None
+            )
+            if not cleared:
+                cause = None
         if cause == "plugged" and o.get("cause") == "cable":
             # Plugged back in, and the link didn't come up with it (a headless box would otherwise need a reboot to get
             # its cable back): the steps count afresh from now, and the first, a reconnect, is due at once.
             o.update(
                 declared=now, done=[], held=[], skipped=[], next_reconnect=None, gap=self.eff["repeat"], replugged=now
             )
-            for k in ("radio_tried", "radio_n", "radio_was", "radio_at", "radio_at_was"):
+            for k in (
+                "radio_tried",
+                "radio_n",
+                "radio_was",
+                "radio_at",
+                "radio_at_was",
+                "radio_since",
+                "own_reset_seen",
+                "driver_errors_after_reset",
+            ):
                 o.pop(k, None)
             if self.episode:
                 self.episode.update(since=now, failed=[])
@@ -1164,12 +1191,19 @@ class Watch:
                 # It came back: a reboot for a radio that stays away counts from its next reset.
                 o.pop("radio_at", None)
                 o.pop("radio_at_was", None)
+                o.pop("driver_errors_after_reset", None)
+                o.pop("radio_since", None)
+                o.pop("own_reset_seen", None)
             o["cause"] = cause
+            if cause == "radio":
+                o["radio_since"] = now
             if self._radio_first(o) and "radio" in o["done"]:
                 self._pass_lighter(o)  # failed again: as at its first failure
             says = (
                 f"{'an adapter' if self.labels['radio'] != STEP_LABEL['radio'] else 'a radio'} reset, then a reboot if it is not back"
                 if cause == "radio"
+                else "waiting for the adapter to return"
+                if cause == "gone"
                 else "reconnecting now, then the steps as the pace says"
                 if cause == "plugged"
                 else {
@@ -1193,6 +1227,8 @@ class Watch:
         """The steps this outage's cause may take: all of them for the radio or an unknown cause;
         for a network's fault, reconnecting (and, when joining fails, restarting the network service)."""
         cause = o.get("cause")
+        if cause == "gone":
+            return {"reboot"}
         if cause == "cable":
             return {"wait": set(), "reconnect": {"reconnect"}}.get(self.eff.get("cable_out", "wait"), set(STEPS))
         if cause not in NET_CAUSES:
@@ -1249,6 +1285,7 @@ class Watch:
     def _radio_taken(o, now):
         o["radio_was"] = (o.get("radio_tried"), o.get("radio_n", 0))
         o["radio_tried"], o["radio_n"] = now, o.get("radio_n", 0) + 1
+        o.pop("driver_errors_after_reset", None)
 
     def _radio_first(self, o):
         """A failed radio, and the owner's choice to reset it at once rather than climb the ladder."""
@@ -1274,15 +1311,22 @@ class Watch:
         o["marks"] = (now, {s: self._marks(o, s) for s in STEPS})  # before this check's own decision
         o["broken"] = not obs["link"] or obs.get("gateway") is False
         wedged = obs.get("wedged")
-        if wedged and not o.get("wedged"):
-            o["wedged"] = wedged
-            self.log(now, "wedged", f"The radio's driver looks wedged: {wedged}.")
+        if wedged != o.get("wedged"):
+            if wedged:
+                o["wedged"] = wedged
+                self.log(now, "wedged", f"The radio's driver looks wedged: {wedged}.")
+            else:
+                o.pop("wedged", None)
+        if o.get("radio_tried") is not None and obs.get("driver_errors") and obs.get("driver_reset") is None:
+            o["driver_errors_after_reset"] = True
         cause = self._cause(now, obs)
         self.unsteady = self._unsteady(obs)
         own = obs.get("driver_reset")
         if own is not None:
             # The driver reset its device itself (its firmware stopped answering): left to it, as a
             # reset from here on top of it would only start it over.
+            o["own_reset_seen"] = now
+            o.pop("driver_errors_after_reset", None)
             if not o.get("own_reset"):
                 o["own_reset"] = True
                 self.log(now, "info", f"The radio's driver reset it itself {human(own)} ago: left to it to come back.")
@@ -1348,7 +1392,6 @@ class Watch:
         if (
             eff["on_wedge"] == "reboot"
             and cause == "radio"
-            and obs.get("cause") == "radio"
             and o.get("radio_at")
             and now - o["radio_at"] >= RADIO_WAIT
             and "reboot" not in o["done"]
@@ -1592,6 +1635,14 @@ class Watch:
             return f"the radio's driver reset it itself {human(obs['driver_reset'])} ago: left to it"
         if step in ("restart", "radio", "reboot") and not hand and self._unsteady(obs):
             return "the link is up and its gateway answers: it drops at times, and no more than a reconnect is for that"
+        # A gone link waits while another watched link still has an adapter: that link's own steps
+        # decide, up to and including its own reboot.
+        o = self.outage
+        present = obs.get("others_present") or []
+        if step == "reboot" and o and o.get("cause") == "gone" and present and not hand:
+            if len(present) == 1:
+                return f"{present[0]} is still watched and its adapter is there: its own steps decide first"
+            return f"{', '.join(present)} are still watched and their adapters are there: their own steps decide first"
         # A step that reaches every link waits while another link works, as the owner chose (box_steps); one
         # asked for by hand is the owner's own call.
         others = obs.get("others_up") or []
@@ -1634,6 +1685,8 @@ class Watch:
             return None
         o, eff = self.outage, self.eff
         if self._given_up(now, o):
+            return None
+        if o.get("cause") == "gone" and (self.seen.get("others_present") or []):
             return None
         if self.unsteady and "reconnect" in o["done"]:
             return None  # up but unsteady: its one reconnect is done, and nothing heavier is for it
@@ -1682,6 +1735,8 @@ class Watch:
         do: {needs: the lightest possible step beyond the level, or None; text}. Not when the level
         is watch-only (that is the owner's choice, not a stall), nor while a step is only held."""
         o, eff = self.outage, self.eff
+        if o and o.get("cause") == "gone":
+            return None
         if o and o.get("cause") == "cable" and eff.get("cable_out", "wait") == "wait":
             return {
                 "needs": None,
@@ -1967,22 +2022,88 @@ def repairs_for(backend, iface, gone=None):
 
 
 SCAN_BUSY = re.compile(r"CTRL-EVENT-SCAN-FAILED ret=-16\b")
+SCAN_ERROR = re.compile(
+    r"failed to scan|scan(?:ning)?\s+(?:fail(?:ed|ure)?|error(?:s|ed)?|unavailable|timed out)", re.I
+)
 NO_SUPPLICANT = re.compile(
     r"Couldn't initialize supplicant interface|supplicant interface keeps failing|Failed to initialize driver interface"
 )
 
 
-def wedge_evidence(iface, backend, was_backend, journal, cw_events, now, exists=True, wifi=True, since=0.0):
+def fresh_driver_errors(lines, iface, driver=None, port=None, since=0.0, working=False):
+    """Kernel journal lines showing fresh errors from this radio's driver. Kernel AIC errors carry
+    no interface name, and the driver's module names (aicwf, aicbsp, rwnx, the driver itself) do
+    not say which adapter failed, so a working interface counts only lines naming it or its USB
+    port: a second, healthy adapter on the same driver must not be called failed by them."""
+    from irate_box.root import crashwatch
+
+    labels = {n for n in (iface, port) if n}
+    label_res = [re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(n) + r"(?![A-Za-z0-9._-])", re.I) for n in labels]
+    driver_names = {driver.lower()} if driver else set()
+    aic = (driver or "").lower().startswith("aic")
+    if aic:
+        driver_names |= {"aicwf", "aicbsp", "rwnx"}
+    out = []
+    for ln in lines or ():
+        m = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s", ln)
+        if since and m and float(m.group(1)) < since:
+            continue
+        low = ln.lower()
+        named_iface = any(rx.search(ln) for rx in label_res)
+        if working:
+            if named_iface and (crashwatch.RADIO_ERR.search(ln) or (aic and crashwatch.AIC_ERR.search(ln))):
+                out.append(ln)
+            continue
+        named = named_iface or any(n in low for n in driver_names)
+        if crashwatch.RADIO_ERR.search(ln) and named:
+            out.append(ln)
+        elif aic and crashwatch.AIC_ERR.search(ln):
+            out.append(ln)
+    return out
+
+
+def recent_kernel(secs=120, since=0.0):
+    code, out = run(
+        "journalctl",
+        "-k",
+        "-b",
+        f"--since=@{int(max(time.time() - secs, since))}",
+        "--no-pager",
+        "-o",
+        "short-unix",
+        timeout=20,
+    )
+    return out.splitlines() if code == 0 else []
+
+
+def wedge_evidence(
+    iface,
+    backend,
+    was_backend,
+    journal,
+    cw_events,
+    now,
+    exists=True,
+    wifi=True,
+    since=0.0,
+    kernel=(),
+    driver=None,
+    port=None,
+    working=False,
+    error_since=None,
+):
     """Why the radio's driver looks wedged, in words, or None. From
-    the last two minutes of NetworkManager's and wpa_supplicant's journal, crash watch's radio
-    events, and the backend: any one of
+    the last two minutes of NetworkManager's and wpa_supplicant's journal, fresh kernel driver
+    errors, crash watch's radio events, and the backend: any one of
       - the backend gone (it was there before) while the interface still exists
       - NetworkManager unable to initialise the supplicant for it
       - scans failing as busy (ret=-16) more than 5 times
+      - fresh driver errors in the kernel's journal (kernel errors carry no interface name,
+        so AIC errors are not counted for a working interface)
       - crash watch's radio failure for it in the last 30 minutes, not since recovered
       - the interface gone, though it was a radio's (its driver did not bring it back)
     as an AIC8800 shows when its firmware wedges. journal is read from `since` (the last reset of
-    the radio, which leaves the lines from before it behind), and so are crash watch's events."""
+    the radio, which leaves the lines from before it behind), and so are kernel lines and crash watch's events."""
     if not wifi:
         return None
     why = []
@@ -1996,6 +2117,11 @@ def wedge_evidence(iface, backend, was_backend, journal, cw_events, now, exists=
     busy = sum(1 for ln in mine if SCAN_BUSY.search(ln))
     if busy > 5:
         why.append(f"scans keep failing as busy ({busy} in 2 minutes)")
+    errs = fresh_driver_errors(
+        kernel, iface, driver, port, since=since if error_since is None else error_since, working=working
+    )
+    if errs:
+        why.append(f"{len(errs)} driver errors recently: {errs[-1][-160:]}")
     last = next((e for e in reversed(cw_events or []) if e.get("iface") == iface), None)
     if last and last.get("kind") == "failed" and now - last.get("at", 0) < 1800 and last.get("at", 0) >= since:
         why.append(f"crash watch saw the radio fail ({last.get('text', '')[:120]})")
@@ -2043,7 +2169,7 @@ def outage_cause(iface, up, answers, wifi, exists, wedged, own, ssids, run=run, 
         return None
     code, out = run("nmcli", "-t", "-f", "SSID", "dev", "wifi", "list", "ifname", iface, "--rescan", "no")
     if code != 0:
-        return None
+        return "radio" if SCAN_ERROR.search(out or "") else None
     seen = {line.replace("\\:", ":") for line in out.splitlines() if line}
     return "join" if ssids & seen else "absent"
 
@@ -2079,16 +2205,25 @@ def _file_reset(iface, port):
         print(f"uplink: the radio reset not filed: {exc}", file=sys.stderr)
 
 
-def own_reset(driver=None):
-    """Seconds since the radio's driver reset its device itself, while that is recent enough to
-    leave it to come back (root/radio.py's DRIVER_GRACE); None otherwise. With `driver`, that
-    driver's reset alone (a link's own radio), not any radio's on the box."""
+def reset_age(driver=None):
+    """Seconds since the radio's driver reset its device itself, even past its grace; None when
+    there was no such reset. With `driver`, that driver's reset alone, not any radio's on the box."""
     from irate_box.root import radio
 
     try:
         _marker, age = radio.driver_reset(driver=driver)
     except OSError:
         return None
+    return age
+
+
+def own_reset(driver=None):
+    """Seconds since the radio's driver reset its device itself, while that is recent enough to
+    leave it to come back (root/radio.py's DRIVER_GRACE); None otherwise. With `driver`, that
+    driver's reset alone (a link's own radio), not any radio's on the box."""
+    from irate_box.root import radio
+
+    age = reset_age(driver)
     return age if age is not None and age < radio.DRIVER_GRACE else None
 
 
@@ -2251,6 +2386,7 @@ class Actor:
         self.profile = None  # {name, uuid, ssid}: NetworkManager's connection, remembered while up
         self.facts = None  # its radio's facts (netinv.device_facts), remembered while it is there
         self.reboot_kind = DEFAULT["reboot_kind"]  # hardware or soft, as the owner chose for the reboot step
+        self.other_down = ()  # other links the watchdog knows are down now, so they do not hold its steps back
 
     def remember(self):
         if self.backend == "networkmanager":
@@ -2323,10 +2459,19 @@ class Actor:
             _file_reset(self.iface, usb.get("port"))
         said = ""
         if self.kind == "wifi" and not (SYS_NET / self.iface).exists():
-            back, said = radio.power_cycle(self.iface, usb.get("port"))
+            back, said = radio.power_cycle(
+                self.iface, usb.get("port"), driver=facts.get("driver"), down=self.other_down, usb_id=usb.get("id")
+            )
             if back:
                 return said
-        reset_said = radio.reset(self.iface, usb.get("port"), facts.get("driver"), usb.get("product") or usb.get("id"))
+        reset_said = radio.reset(
+            self.iface,
+            usb.get("port"),
+            facts.get("driver"),
+            usb.get("product") or usb.get("id"),
+            down=self.other_down,
+            usb_id=usb.get("id"),
+        )
         return f"{said} {reset_said}".strip() if said else reset_said
 
     def _reboot(self):
@@ -2976,6 +3121,11 @@ def autoconnect_for(iface, kind, run=run):
     return names
 
 
+def known_down(links, iface):
+    """Other watched links with a declared outage that this pass's look does not show working."""
+    return sorted(j for j, lk in links.items() if j != iface and lk.w.outage and not lk.healthy())
+
+
 class Link:
     """One watched link: its watchdog (Watch) and what the loop keeps of it between looks."""
 
@@ -2998,6 +3148,7 @@ class Link:
         self.known_backend = None  # the last real backend seen, so its going away can be told
         self.radio_seen = None  # its radio's facts while it was there, for when it has gone
         self.reset_at = 0.0  # the radio's last reset (here or by its driver): older evidence is left behind
+        self.driver_error_since = 0.0  # kernel driver errors count only after a driver's own reset grace
         self.reset_mine = False  # this watchdog reset it: its recovery is a learned capability row
         self.reset_learned = False  # that row is written
         self.hotspot_due = False  # the driver reset its radio: the hotspot started again once the link is back
@@ -3006,11 +3157,27 @@ class Link:
         self.roams = Roams()
         self.roamed_at = None  # its last roam: a following hotspot moves once the link has held the new channel
         self.well_at = None  # when it last worked
+        self.adapter_gone = False  # its adapter has left: other links' adapters are still there
         self.obs, self.up, self.gw, self.answers, self.roam_rows = {}, False, None, None, []
 
     def driver(self):
         """This link's radio's driver (while it was there), for its own reset: None for a link with no radio."""
         return (self.radio_seen or {}).get("driver") if self.kind == "wifi" else None
+
+    def _read_reset_age(self, now):
+        """One reading of the driver's own reset: return its age while in grace, else None; always
+        move the kernel driver-error boundary past that reset's grace, even when first seen later."""
+        from irate_box.root import radio
+
+        age = reset_age(self.driver())
+        if age is None:
+            return None
+        started = now - age
+        self.driver_error_since = max(self.driver_error_since, started + radio.DRIVER_GRACE)
+        if age < radio.DRIVER_GRACE:
+            self.reset_at, self.hotspot_due = max(self.reset_at, started), True
+            return age
+        return None
 
     def settings(self, chosen):
         """Its numbers: its own settings (under the name they are saved as); looked at only, nothing done (reach watch)."""
@@ -3032,10 +3199,11 @@ class Link:
                 self.actor = Actor(self.iface, self.backend, self.dry)
             self.actor.backend, self.actor.kind = self.backend, self.kind
 
-    def look(self, now, chosen, watcher):
+    def look(self, now, chosen, watcher, kernel=None):
         """One look at the link: up, the gateway, its drops and roams; closer when in trouble (the backend afresh, a
         wedged driver, the cause). Fills self.obs for tick(). A WiFi link whose interface has gone with its radio
-        is not asked of its backend or the network tools: on a wedged USB bus, each of those can wait for ever."""
+        is not asked of its backend or the network tools: on a wedged USB bus, each of those can wait for ever.
+        kernel: the kernel journal lines read once for this pass, shared by all the links."""
         i, w = self.iface, self.w
         if not (SYS_NET / i).exists() and self.kind == "wifi":
             self.backend = "none"
@@ -3046,9 +3214,31 @@ class Link:
                 self.actor.backend = self.backend
             # The driver's own reset takes the interface away while it works (a USB reset re-enumerates the chip):
             # left to it for DRIVER_GRACE, as on the path below. Read from sysfs, never from the radio's tools.
-            own = own_reset(self.driver())
-            if own is not None:
-                self.reset_at, self.hotspot_due = max(self.reset_at, now - own), True
+            own = self._read_reset_age(now)
+            usb = (self.radio_seen or {}).get("usb") or {}
+            kernel_lines = kernel if kernel is not None else recent_kernel(since=self.reset_at) if own is None else []
+            error_since = max(self.reset_at, self.driver_error_since)
+            errs = (
+                fresh_driver_errors(kernel_lines, i, self.driver(), usb.get("port"), since=error_since)
+                if own is None
+                else []
+            )
+            failed = (w.outage or {}).get("radio_tried") is not None
+            left = None
+            if own is None and not errs and failed:
+                from irate_box.root import radio
+
+                left = radio.adapter_left(usb, self.driver())
+            if left:
+                self.adapter_gone = True
+                self.can = {"reboot"}
+                wedged_text, cause = None, "gone"
+            else:
+                self.adapter_gone = False
+                wedged_text = None if own is not None else f"{i} has gone: its radio's driver did not bring it back"
+                if own is None and errs:
+                    wedged_text += f"; {len(errs)} driver errors recently: {errs[-1][-160:]}"
+                cause = None if own is not None else "radio"
             obs = {
                 "link": False,
                 "gateway": None,
@@ -3060,13 +3250,15 @@ class Link:
                 "hold_until": chosen.get("hold_until", 0),
                 "owner_off": False,
                 "shared_radio": False,
-                "wedged": None if own is not None else f"{i} has gone: its radio's driver did not bring it back",
+                "wedged": wedged_text,
                 "driver_reset": own,
-                "cause": None if own is not None else "radio",
+                "driver_errors": bool(errs),
+                "cause": cause,
             }
             self.obs, self.up, self.gw, self.answers = obs, False, None, None
             return obs
         self.refresh(now)
+        self.adapter_gone = False
         wifi_here = (SYS_NET / i / "phy80211").exists()
         if wifi_here:
             self.radio_seen = netinv.device_facts(i)
@@ -3114,9 +3306,14 @@ class Link:
                 w.log(now, "info", f"{i} is now run by {self.backend} (was {was}).")
             known = was if was != "none" else self.known_backend
             exists, wifi = (SYS_NET / i).exists(), self.radio_seen is not None and self.kind == "wifi"
-            own = own_reset(self.driver()) if wifi else None
-            if own is not None:
-                self.reset_at, self.hotspot_due = max(self.reset_at, now - own), True
+            own = self._read_reset_age(now) if wifi else None
+            driver, port = self.driver(), ((self.radio_seen or {}).get("usb") or {}).get("port")
+            working = up and answers is not False and (gw is not None or i in GATEWAYLESS)
+            kernel_lines = kernel if kernel is not None else recent_kernel(since=self.reset_at)
+            error_lines = [] if own is not None else kernel_lines
+            error_since = max(self.reset_at, self.driver_error_since)
+            errs = fresh_driver_errors(error_lines, i, driver, port, since=error_since, working=working)
+            obs["driver_errors"] = bool(errs)
             obs["wedged"] = wedge_evidence(
                 i,
                 self.backend,
@@ -3127,6 +3324,11 @@ class Link:
                 exists,
                 wifi,
                 self.reset_at,
+                kernel=error_lines,
+                driver=driver,
+                port=port,
+                working=working,
+                error_since=error_since,
             )
             obs["driver_reset"] = own
             ssid = (self.actor.profile or {}).get("ssid")
@@ -3185,6 +3387,8 @@ class Link:
         """The steps the watchdog decided on, taken; status(): this link's report, written before a reboot."""
         notify.watchdog()
         w, _i = self.w, self.iface
+        if self.actor is not None:
+            self.actor.other_down = tuple(self.obs.get("known_down", ()))
         self._learn_reset(now)
         if self.up and self.answers:
             notify.watchdog()
@@ -3450,9 +3654,13 @@ def serve(dry=False):
             )
             nap(wake, effective(chosen)["check"], mtime)
             continue
+        need_kernel = any(
+            (lk.kind == "wifi" and not (SYS_NET / i).exists()) or lk.w.outage or lk.w.misses for i, lk in links.items()
+        )
+        kernel = recent_kernel() if need_kernel else []
         for lk in links.values():
             notify.watchdog()
-            lk.look(now, chosen, watcher)
+            lk.look(now, chosen, watcher, kernel=kernel)
             notify.watchdog()
         # What else works now: the links a whole-box step would cut off (box_steps).
         works = {i for i, lk in links.items() if lk.worked_lately(now)}
@@ -3465,6 +3673,8 @@ def serve(dry=False):
         for i, lk in sorted(links.items()):
             lk.obs["others_up"] = sorted(works - {i})
             lk.obs["is_uplink"] = i == route_if
+            lk.obs["known_down"] = known_down(links, i)
+            lk.obs["others_present"] = sorted(j for j, other in links.items() if j != i and not other.adapter_gone)
             actions = lk.w.tick(now, lk.obs)
             if asked and i == primary:
                 # Read again as it is asked: a step by hand waits for the driver's own reset like any other.

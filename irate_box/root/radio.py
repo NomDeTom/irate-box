@@ -205,31 +205,81 @@ def driver_reset(run=_run, driver=None):
     return (f"journal:{at}", max(up - at, 0.0))
 
 
-def _power_switch(port, gone=False):
-    """The rfkill switch on the power line of the WiFi chip at USB port, on a board known to have one.
-    With gone, the chip has left the bus: the board's known line (rfkill.POWER_LINES), never a guess."""
-    if not port or not PORT_RE.fullmatch(port):
-        return None
+def _board_model():
     try:
-        model = (SYS / "firmware/devicetree/base/model").read_text().rstrip("\x00\n")
+        return (SYS / "firmware/devicetree/base/model").read_text().rstrip("\x00\n")
     except (OSError, TypeError):
         return None
-    dev = SYS / "bus/usb/devices" / port
-    if (dev / "idVendor").exists():
-        try:
-            usb_id = f"{(dev / 'idVendor').read_text().strip()}:{(dev / 'idProduct').read_text().strip()}"
-        except OSError:
-            return None
-        name = CHIP_POWER.get((model, usb_id))
-    elif gone:
-        from irate_box.root.rfkill import POWER_LINES
 
-        name = POWER_LINES.get(model)
-    else:
+
+def _device_usb_id(d):
+    vid, pid = _read(d / "idVendor"), _read(d / "idProduct")
+    return f"{vid}:{pid}".lower() if vid and pid else None
+
+
+def _working_on_chip(chip_ids):
+    """Network interfaces that are up on a USB chip whose id is in chip_ids."""
+    out = []
+    for name in _netdevs():
+        if not _netdev_up(name):
+            continue
+        usb = _netdev_usb(name)
+        if usb is not None and _device_usb_id(usb) in chip_ids:
+            out.append(name)
+    return sorted(out)
+
+
+def _power_switch(port, gone=False, usb_id=None):
+    """The rfkill switch on the power line of the WiFi chip at USB port, on a board known to have
+    one. The board's line feeds the one chip CHIP_POWER names for that model and line: with a
+    remembered id, only that chip's id gets the line; another remembered device never does. With
+    no id remembered, keep the board's own choice, except not while a working interface is on
+    the chip the line feeds."""
+    if not port or not PORT_RE.fullmatch(port):
         return None
-    for switch in sorted((SYS / "class/rfkill").glob("rfkill*")) if name else []:
+    model = _board_model()
+    if not model:
+        return None
+    from irate_box.root.rfkill import POWER_LINES
+
+    line = None
+    if usb_id:
+        line = CHIP_POWER.get((model, usb_id.lower()))
+        if not line:
+            return None
+    else:
+        dev = SYS / "bus/usb/devices" / port
+        if (dev / "idVendor").exists():
+            actual = _device_usb_id(dev)
+            if not actual:
+                return None
+            line = CHIP_POWER.get((model, actual))
+            if not line:
+                return None
+        elif gone:
+            line = POWER_LINES.get(model)
+            if not line:
+                return None
+            chip_ids = {cid.lower() for (m, cid), n in CHIP_POWER.items() if m == model and n == line}
+            if chip_ids:
+                try:
+                    on_bus = {
+                        d.name
+                        for d in (SYS / "bus/usb/devices").iterdir()
+                        if (d / "idVendor").exists() and _device_usb_id(d) in chip_ids
+                    }
+                except OSError:
+                    on_bus = set()
+                if on_bus and port not in on_bus:
+                    return None
+        else:
+            return None
+        chip_ids = {cid.lower() for (m, cid), n in CHIP_POWER.items() if m == model and n == line}
+        if chip_ids and _working_on_chip(chip_ids):
+            return None
+    for switch in sorted((SYS / "class/rfkill").glob("rfkill*")) if line else []:
         try:
-            if (switch / "name").read_text().strip() == name:
+            if (switch / "name").read_text().strip() == line:
                 return switch
         except OSError:
             continue
@@ -295,6 +345,124 @@ def _holders(driver):
         return []
 
 
+def _read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def _netdevs():
+    try:
+        return sorted(d.name for d in (SYS / "class/net").iterdir())
+    except OSError:
+        return []
+
+
+def _netdev_usb(iface):
+    """The USB device directory behind a network interface, or None."""
+    try:
+        real = (SYS / "class/net" / iface / "device").resolve()
+    except OSError:
+        return None
+    usb = real if (real / "idVendor").exists() else real.parent
+    return usb if usb and (usb / "idVendor").exists() else None
+
+
+def _netdev_driver(iface):
+    """The driver bound to a network interface, from sysfs."""
+    d = SYS / "class/net" / iface / "device"
+    try:
+        drv = d / "driver"
+        name = drv.resolve().name if drv.exists() else None
+    except OSError:
+        name = None
+    if name in (None, "usb"):
+        try:
+            real = d.resolve()
+        except OSError:
+            return name
+        mods = set()
+        for m in ("cfg80211", "mac80211"):
+            try:
+                mods |= {h.name for h in (SYS / "module" / m / "holders").glob("*")}
+            except OSError:
+                pass
+        for child in sorted(real.glob("*:*")):
+            cdrv = child / "driver"
+            try:
+                cn = cdrv.resolve().name if cdrv.exists() else None
+            except OSError:
+                cn = None
+            if cn and (cn.replace("-", "_") in mods or (not mods and cn.startswith("aic"))):
+                return cn
+    return name
+
+
+def _netdev_up(iface):
+    d = SYS / "class/net" / iface
+    return _read(d / "carrier") == "1" and _read(d / "operstate") in ("up", "unknown")
+
+
+def _target_path(iface, usb):
+    if usb:
+        return SYS / "bus/usb/devices" / usb
+    try:
+        return (SYS / "class/net" / iface / "device").resolve()
+    except OSError:
+        return None
+
+
+def _working(iface, target, driver=None, down=()):
+    """Other network interfaces that are up, for the step's driver or device guard. An interface on
+    the device being reset itself is not another link: its own hotspot must not block its reset."""
+    down = set(down or ())
+    out = []
+    target_dir = target
+    for name in _netdevs():
+        if name == iface or name in down or not _netdev_up(name):
+            continue
+        usb = _netdev_usb(name)
+        if target_dir is not None and usb is not None:
+            usb_r, target_r = usb.resolve(), target_dir.resolve()
+            if usb_r == target_r:
+                continue
+            if driver is not None:
+                if _netdev_driver(name) == driver:
+                    out.append(name)
+            elif usb_r.name.startswith(target_r.name + "."):
+                out.append(name)
+            else:
+                try:
+                    usb_r.relative_to(target_r)
+                except ValueError:
+                    continue
+                out.append(name)
+        elif target_dir is not None:
+            dev = SYS / "class/net" / name / "device"
+            try:
+                real = dev.resolve()
+            except OSError:
+                continue
+            if driver is not None:
+                if real != target_dir.resolve() and _netdev_driver(name) == driver:
+                    out.append(name)
+            else:
+                try:
+                    real.relative_to(target_dir.resolve())
+                except ValueError:
+                    continue
+                if real != target_dir.resolve():
+                    out.append(name)
+    return sorted(out)
+
+
+def _not_reloaded(driver, blockers, what="reloaded"):
+    names = ", ".join(blockers)
+    verb = "is" if len(blockers) == 1 else "are"
+    return f"Driver {driver} not {what}: {names} {verb} up on it"
+
+
 def hotspot_up():
     try:
         return bool(json.loads(AP_RECORD.read_text()).get("up"))
@@ -343,11 +511,12 @@ def _switch_power(switch, sleep):
         (switch / "soft").write_text("0")
 
 
-def power_cycle(iface, port=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
+def power_cycle(iface, port=None, run=_run, sleep=time.sleep, wait=BACK_WAIT, driver=None, down=(), usb_id=None):
     """For a radio that has left the bus: the board's known WiFi-chip power line off for POWER_OFF s and on
     again, then wait up to `wait` s for the radio to re-enumerate. (back, said); (False, None) when the board
-    has no known power line, so nothing was switched."""
-    switch = _power_switch(port, gone=True)
+    has no known power line, so nothing was switched. The line feeds one chip, so no shared-driver guard
+    applies to it."""
+    switch = _power_switch(port, gone=True, usb_id=usb_id)
     if switch is None:
         return False, None
     try:
@@ -364,14 +533,114 @@ def power_cycle(iface, port=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
     return back, said
 
 
-def reset(iface, port=None, driver=None, product=None, run=_run, sleep=time.sleep, wait=BACK_WAIT):
+def power_controlled(port, usb_id=None):
+    """Whether the board's power line feeds the radio with this remembered USB id. The line feeds
+    the one chip CHIP_POWER names for that model and line, whether or not its rfkill switch is
+    there now. With no id remembered, whether the board line's switch exists (main's behaviour)."""
+    if not port or not PORT_RE.fullmatch(port):
+        return False
+    model = _board_model()
+    if not model:
+        return False
+    if usb_id:
+        return CHIP_POWER.get((model, usb_id.lower())) is not None
+    from irate_box.root.rfkill import POWER_LINES
+
+    line = POWER_LINES.get(model)
+    if not line:
+        return False
+    for switch in sorted((SYS / "class/rfkill").glob("rfkill*")):
+        if _read(switch / "name") == line:
+            return True
+    return False
+
+
+def _driver_family(driver):
+    """The driver and the modules it depends on, from modules.dep, or None when modules.dep
+    cannot be read or has no line for the driver."""
+    name = (driver or "").replace("-", "_").lower()
+    if not name:
+        return None
+    try:
+        dep = (MODULES / os.uname().release / "modules.dep").read_text()
+    except OSError:
+        return None
+    deps, stems = {}, set()
+    for line in dep.splitlines():
+        lhs, _, rhs = line.partition(":")
+        if not lhs.strip():
+            continue
+        stem = Path(lhs.split()[0]).name.split(".ko", 1)[0].replace("-", "_").lower()
+        stems.add(stem)
+        deps[stem] = [Path(p).name.split(".ko", 1)[0].replace("-", "_").lower() for p in rhs.split()]
+    starts = [s for s in stems if s == name or s.startswith(name + "_")]
+    if not starts:
+        return None
+    out, todo = set(), list(starts)
+    while todo:
+        stem = todo.pop()
+        if stem in out:
+            continue
+        out.add(stem)
+        if stem.endswith("_usb"):
+            out.add(stem[:-4])
+        todo.extend(deps.get(stem, ()))
+    return out
+
+
+def _usb_bound_drivers(d):
+    """The drivers bound to interfaces of a USB device."""
+    names = set()
+    links = list(d.glob("*:*/driver"))
+    if (d / "driver").exists():
+        links.append(d / "driver")
+    for drv in links:
+        try:
+            names.add(drv.resolve().name.replace("-", "_").lower())
+        except OSError:
+            pass
+    return names
+
+
+def adapter_left(usb, driver=None):
+    """Why a remembered USB radio is no longer a WiFi adapter at its port, or None: a different
+    USB id with nothing of its driver family bound, or no device at the port. Call after a radio
+    reset did not bring its interface back; the same USB id, a built-in radio, or the powered
+    chip CHIP_POWER names is never gone, and without modules.dep for the driver the box can't tell."""
+    if not usb:
+        return None
+    port = usb.get("port")
+    if not port or not PORT_RE.fullmatch(port):
+        return None
+    uid = (usb.get("id") or "").lower()
+    if power_controlled(port, uid):
+        return None
+    d = SYS / "bus/usb/devices" / port
+    if not d.exists():
+        return f"its USB device is no longer at USB {port}"
+    family = _driver_family(driver)
+    if family is None:
+        return None
+    now = _device_usb_id(d)
+    if not uid or not now or now == uid:
+        return None
+    if _usb_bound_drivers(d) & family:
+        return None
+    return f"its USB device at USB {port} is now {now}"
+
+
+def reset(
+    iface, port=None, driver=None, product=None, run=_run, sleep=time.sleep, wait=BACK_WAIT, down=(), usb_id=None
+):
     """Reset the radio behind iface (its USB port and driver as netinv.device_facts gives them).
     One line saying what was done and whether the interface came back."""
     tried = []
     usb = _usb_target(port)
     sdio = None if usb else _sdio_target(iface)  # looked up while the interface is still there
     gone = usb is not None and usb != port  # the chip has left the bus: only the board's line can be known
-    power = _power_switch(port, gone=gone) if usb else None  # the chip's line, from its id or the board's
+    power = (
+        _power_switch(port, gone=gone, usb_id=usb_id) if usb else None
+    )  # the chip's line, from its id or the board's
     onbus = None if usb or sdio else _bus_target(iface)
     nm = run("systemctl", "is-active", "--quiet", "NetworkManager", timeout=10)[0] == 0
     if nm:
@@ -393,110 +662,137 @@ def reset(iface, port=None, driver=None, product=None, run=_run, sleep=time.slee
                 except OSError as exc:
                     tried.append(f"Switching the chip's power failed ({exc})")
             if not back:
-                try:
-                    _port_reset(target)
-                    tried.append(f"{name} reset at its port")
-                    back = _back(iface, wait, sleep, target)
-                except OSError as exc:
-                    tried.append(f"{name}: port reset failed ({exc})")
-            if not back and power and not gone:
-                try:
-                    _switch_power(power, sleep)
-                    tried.append(f"{name}: the chip's power switched off and on again ({power.name})")
-                    back = _back(iface, wait, sleep, target)
-                except OSError as exc:
-                    tried.append(f"{name}: switching the chip's power failed ({exc})")
-            if not back:
-                try:
-                    drv = SYS / "bus/usb/drivers/usb"
-                    (drv / "unbind").write_text(target)
-                    sleep(3)
-                    (drv / "bind").write_text(target)
-                    tried.append(f"{name} unbound and bound again")
-                    back = _back(iface, wait, sleep, target)
-                except OSError as exc:
-                    tried.append(f"{name}: unbind/bind failed ({exc})")
-            if not back:
-                auth = SYS / "bus/usb/devices" / target / "authorized"
-                try:
-                    auth.write_text("0")
-                    sleep(2)
-                    auth.write_text("1")
-                    tried.append(f"{name} de-authorised and authorised again")
-                    back = _back(iface, wait, sleep, target)
-                except OSError as exc:
-                    tried.append(f"{name}: authorized failed ({exc})")
+                others = _working(iface, _target_path(iface, target), down=down)
+                if others:
+                    verb = "is" if len(others) == 1 else "are"
+                    tried.append(f"{name} not reset: {', '.join(others)} {verb} up on it")
+                else:
+                    try:
+                        _port_reset(target)
+                        tried.append(f"{name} reset at its port")
+                        back = _back(iface, wait, sleep, target)
+                    except OSError as exc:
+                        tried.append(f"{name}: port reset failed ({exc})")
+                    if not back and power and not gone:
+                        try:
+                            _switch_power(power, sleep)
+                            tried.append(f"{name}: the chip's power switched off and on again ({power.name})")
+                            back = _back(iface, wait, sleep, target)
+                        except OSError as exc:
+                            tried.append(f"{name}: switching the chip's power failed ({exc})")
+                    if not back:
+                        try:
+                            drv = SYS / "bus/usb/drivers/usb"
+                            (drv / "unbind").write_text(target)
+                            sleep(3)
+                            (drv / "bind").write_text(target)
+                            tried.append(f"{name} unbound and bound again")
+                            back = _back(iface, wait, sleep, target)
+                        except OSError as exc:
+                            tried.append(f"{name}: unbind/bind failed ({exc})")
+                    if not back:
+                        auth = SYS / "bus/usb/devices" / target / "authorized"
+                        try:
+                            auth.write_text("0")
+                            sleep(2)
+                            auth.write_text("1")
+                            tried.append(f"{name} de-authorised and authorised again")
+                            back = _back(iface, wait, sleep, target)
+                        except OSError as exc:
+                            tried.append(f"{name}: authorized failed ({exc})")
         if not back and sdio:
-            name = f"SDIO {sdio['func']} ({sdio['driver']})"
-            try:
-                _rebind("sdio", sdio["driver"], sdio["func"], sleep)
-                tried.append(f"{name} unbound and bound again")
-                back = _back(iface, wait, sleep)
-            except OSError as exc:
-                tried.append(f"{name}: unbind/bind failed ({exc})")
-            if not back and sdio["host_driver"]:
+            others = _working(iface, _target_path(iface, None), down=down)
+            if others:
+                verb = "is" if len(others) == 1 else "are"
+                tried.append(f"SDIO {sdio['func']} ({sdio['driver']}) not reset: {', '.join(others)} {verb} up on it")
+            else:
+                name = f"SDIO {sdio['func']} ({sdio['driver']})"
                 try:
-                    _rebind("platform", sdio["host_driver"], sdio["host"], sleep)
-                    tried.append(f"its SD host {sdio['host']} unbound and bound again")
-                    back = _back(iface, wait, sleep)
-                except OSError as exc:
-                    tried.append(f"SD host {sdio['host']}: unbind/bind failed ({exc})")
-        if not back and onbus and onbus["bus"] == "pci":
-            name, pci = f"PCI {onbus['name']} ({onbus['driver']})", SYS / "bus/pci/devices" / onbus["name"]
-            if (pci / "reset").exists():
-                try:
-                    (pci / "reset").write_text("1")
-                    tried.append(f"{name} reset")
-                    back = _back(iface, wait, sleep)
-                except OSError as exc:
-                    tried.append(f"{name}: reset failed ({exc})")
-            if not back:
-                try:
-                    _rebind("pci", onbus["driver"], onbus["name"], sleep)
+                    _rebind("sdio", sdio["driver"], sdio["func"], sleep)
                     tried.append(f"{name} unbound and bound again")
                     back = _back(iface, wait, sleep)
                 except OSError as exc:
                     tried.append(f"{name}: unbind/bind failed ({exc})")
-            if not back:
+                if not back and sdio["host_driver"]:
+                    try:
+                        _rebind("platform", sdio["host_driver"], sdio["host"], sleep)
+                        tried.append(f"its SD host {sdio['host']} unbound and bound again")
+                        back = _back(iface, wait, sleep)
+                    except OSError as exc:
+                        tried.append(f"SD host {sdio['host']}: unbind/bind failed ({exc})")
+        if not back and onbus and onbus["bus"] == "pci":
+            others = _working(iface, _target_path(iface, None), down=down)
+            if others:
+                verb = "is" if len(others) == 1 else "are"
+                tried.append(f"PCI {onbus['name']} ({onbus['driver']}) not reset: {', '.join(others)} {verb} up on it")
+            else:
+                name, pci = f"PCI {onbus['name']} ({onbus['driver']})", SYS / "bus/pci/devices" / onbus["name"]
+                if (pci / "reset").exists():
+                    try:
+                        (pci / "reset").write_text("1")
+                        tried.append(f"{name} reset")
+                        back = _back(iface, wait, sleep)
+                    except OSError as exc:
+                        tried.append(f"{name}: reset failed ({exc})")
+                if not back:
+                    try:
+                        _rebind("pci", onbus["driver"], onbus["name"], sleep)
+                        tried.append(f"{name} unbound and bound again")
+                        back = _back(iface, wait, sleep)
+                    except OSError as exc:
+                        tried.append(f"{name}: unbind/bind failed ({exc})")
+                if not back:
+                    try:
+                        (pci / "remove").write_text("1")
+                        sleep(2)
+                        (SYS / "bus/pci/rescan").write_text("1")
+                        tried.append(f"{name} removed and the bus rescanned")
+                        back = _back(iface, wait, sleep)
+                    except OSError as exc:
+                        tried.append(f"{name}: remove and rescan failed ({exc})")
+        if not back and onbus and onbus["bus"] == "platform":
+            others = _working(iface, _target_path(iface, None), down=down)
+            if others:
+                verb = "is" if len(others) == 1 else "are"
+                tried.append(
+                    f"Platform device {onbus['name']} ({onbus['driver']}) not reset: "
+                    f"{', '.join(others)} {verb} up on it"
+                )
+            else:
+                name = f"Platform device {onbus['name']} ({onbus['driver']})"
                 try:
-                    (pci / "remove").write_text("1")
-                    sleep(2)
-                    (SYS / "bus/pci/rescan").write_text("1")
-                    tried.append(f"{name} removed and the bus rescanned")
+                    _rebind("platform", onbus["driver"], onbus["name"], sleep)
+                    tried.append(f"{name} unbound and bound again")
                     back = _back(iface, wait, sleep)
                 except OSError as exc:
-                    tried.append(f"{name}: remove and rescan failed ({exc})")
-        if not back and onbus and onbus["bus"] == "platform":
-            name = f"Platform device {onbus['name']} ({onbus['driver']})"
-            try:
-                _rebind("platform", onbus["driver"], onbus["name"], sleep)
-                tried.append(f"{name} unbound and bound again")
-                back = _back(iface, wait, sleep)
-            except OSError as exc:
-                tried.append(f"{name}: unbind/bind failed ({exc})")
+                    tried.append(f"{name}: unbind/bind failed ({exc})")
         if not back and driver and MOD_RE.fullmatch(driver):
-            loaded = (SYS / "module" / driver.replace("-", "_")).exists()
-            holders = [h for h in _holders(driver) if MOD_RE.fullmatch(h)] if loaded else []
-            code, out = 0, ""
-            for m in [*holders, driver] if loaded else []:
-                code, out = run("rmmod", m, timeout=30)
-                if code:
-                    break
-            if code == 0:
-                sleep(2)
-                mod = _module_file(driver)
-                code, out = run("modprobe", mod, timeout=60)
-                for h in holders:  # the driver may load its own again; any it has not, by hand
-                    if not (SYS / "module" / h).exists():
-                        run("modprobe", h, timeout=60)
-                tried.append(
-                    (f"Driver {driver} reloaded" + (f" (with {', '.join(holders)})" if holders else ""))
-                    if code == 0
-                    else f"Loading {mod} failed: {out[-120:]}"
-                )
-                back = code == 0 and _back(iface, wait, sleep, target)
+            others = _working(iface, _target_path(iface, usb), driver=driver, down=down)
+            if others:
+                tried.append(_not_reloaded(driver, others))
             else:
-                tried.append(f"Driver {driver} would not unload ({out[-120:] or f'rc {code}'})")
+                loaded = (SYS / "module" / driver.replace("-", "_")).exists()
+                holders = [h for h in _holders(driver) if MOD_RE.fullmatch(h)] if loaded else []
+                code, out = 0, ""
+                for m in [*holders, driver] if loaded else []:
+                    code, out = run("rmmod", m, timeout=30)
+                    if code:
+                        break
+                if code == 0:
+                    sleep(2)
+                    mod = _module_file(driver)
+                    code, out = run("modprobe", mod, timeout=60)
+                    for h in holders:  # the driver may load its own again; any it has not, by hand
+                        if not (SYS / "module" / h).exists():
+                            run("modprobe", h, timeout=60)
+                    tried.append(
+                        (f"Driver {driver} reloaded" + (f" (with {', '.join(holders)})" if holders else ""))
+                        if code == 0
+                        else f"Loading {mod} failed: {out[-120:]}"
+                    )
+                    back = code == 0 and _back(iface, wait, sleep, target)
+                else:
+                    tried.append(f"Driver {driver} would not unload ({out[-120:] or f'rc {code}'})")
     finally:
         if nm:
             run("systemctl", "start", "NetworkManager", timeout=90)
