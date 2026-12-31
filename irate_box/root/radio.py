@@ -472,7 +472,7 @@ def driver_shared(driver, port):
 
 def nothing_done(said):
     """Whether reset() said that it did nothing: no way to, or every way would have cut a working link."""
-    return isinstance(said, str) and (said == NO_WAY or said.startswith(NOT_RESET))
+    return isinstance(said, str) and said.startswith((NO_WAY, NOT_RESET))
 
 
 def _not_reloaded(driver, blockers, what="reloaded"):

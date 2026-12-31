@@ -4458,6 +4458,32 @@ try:
             and o["radio_n"] == 1,
             (link.reset_mine, link.reset_at, o),
         )
+    w = U.Watch(U.effective(U.validate({"pace": "steady", "reach": "reboot", "on_wedge": "reboot"})))
+    w.outage = {"done": ["radio"], "radio_tried": 700.0, "radio_n": 2, "radio_at": 700.0, "radio_at_was": 100.0}
+    w.not_done(700.0, "radio")
+    check(
+        "  after a real reset, one that did nothing leaves the reboot due from the real one",
+        w.outage.get("radio_at") == 100.0 and w.outage["radio_tried"] == 700.0,
+        w.outage,
+    )
+    _saved_switch = (R.power_cycle, R.reset)
+    failed = "Switching the chip's power failed (Input/output error)."
+    R.power_cycle = lambda *a, **k: (False, failed)
+    said_failed = []
+    for left in (no_way[0], unplugged[0]):
+        R.reset = lambda *a, left=left, **k: left
+        actor = U.Actor("wlan1", "none")
+        _saved_file, U._file_reset = U._file_reset, lambda *a: None
+        try:
+            said_failed.append(actor.do("radio"))
+        finally:
+            U._file_reset = _saved_file
+    R.power_cycle, R.reset = _saved_switch
+    check(
+        "  nor does one whose power switch failed count, and the failure is still said",
+        all(R.nothing_done(s) and failed in s for s in said_failed),
+        said_failed,
+    )
 finally:
     U.own_reset, U.SYS_NET = _saved_act
 

@@ -1584,9 +1584,12 @@ class Watch:
             return
         if step == "radio":
             # Its next try keeps its time (RADIO_AGAIN); only the reboot for a radio still not back after a reset
-            # must not count from it.
-            o.pop("radio_at", None)
-            o.pop("radio_at_was", None)
+            # must not count from it, but from an earlier reset that was one.
+            was = o.pop("radio_at_was", None)
+            if was is None:
+                o.pop("radio_at", None)
+            else:
+                o["radio_at"] = was
             return
         if step in o["done"]:
             o["done"].remove(step)
@@ -2478,6 +2481,8 @@ class Actor:
             down=self.other_down,
             usb_id=usb.get("id"),
         )
+        if said and radio.nothing_done(reset_said):
+            return f"{reset_said} {said}"  # its start says that nothing was reset
         return f"{said} {reset_said}".strip() if said else reset_said
 
     def _reboot(self):
