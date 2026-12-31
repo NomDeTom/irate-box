@@ -4361,5 +4361,136 @@ check(
     acts_gone_a,
 )
 
+# Stopping NetworkManager disconnects every link it runs, so what a radio reset may touch is settled before that.
+_saved_stop = (R.SYS, R.MODULES, R.AP_RECORD, R._port_reset, R._back)
+
+
+def _stop_reset(root, iface, port, driver="aic8800_fdrv", down=()):
+    R.SYS, R.MODULES = root, Path(tempfile.mkdtemp(prefix="uplink-mods-"))
+    R.AP_RECORD = R.MODULES / "ap.json"
+    ports, ran = [], []
+    R._port_reset = ports.append
+    R._back = lambda *a, **k: False
+    (root / "module/aic8800_fdrv").mkdir(parents=True, exist_ok=True)
+
+    def frun(*cmd, timeout=60):
+        ran.append(" ".join(cmd))
+        if cmd == ("systemctl", "stop", "NetworkManager"):
+            for d in (root / "class/net").iterdir():
+                (d / "carrier").write_text("0\n")
+                (d / "operstate").write_text("down\n")
+        return 0, ""
+
+    said = R.reset(iface, port, driver, "Radio", run=frun, sleep=lambda s: None, wait=1, down=down)
+    return said, ran, ports
+
+
+_two = [("2-1", "0000", "0000"), ("2-1.1", "1111", "3333"), ("2-1.2", "1111", "4444")]
+_wlan0 = [("wlan0", "2-1.1", "aic8800_fdrv", True)]
+try:
+    shared = _stop_reset(_sys_tree(usb=_two, interfaces=_wlan0), "wlan1", "2-1.2")
+    unplugged = _stop_reset(_sys_tree(usb=_two[:2], interfaces=_wlan0), "wlan1", "2-1.2")
+    known_down = _stop_reset(_sys_tree(usb=_two, interfaces=_wlan0), "wlan1", "2-1.2", down=("wlan0",))
+    no_way = _stop_reset(_sys_tree(usb=_two, interfaces=_wlan0), "wlan1", None, driver=None)
+finally:
+    R.SYS, R.MODULES, R.AP_RECORD, R._port_reset, R._back = _saved_stop
+_stopped = "systemctl stop NetworkManager"
+check(
+    "a link that worked until NetworkManager was stopped keeps the shared driver loaded",
+    shared[2] == ["2-1.2"]
+    and _stopped in shared[1]
+    and "systemctl start NetworkManager" in shared[1]
+    and not any(c.startswith("rmmod") for c in shared[1])
+    and "not reloaded: wlan0 is up on it" in shared[0],
+    shared,
+)
+check(
+    "  and the hub it hangs off is not reset; with nothing left to do, NetworkManager is not stopped",
+    unplugged[2] == [] and _stopped not in unplugged[1] and "not reset: wlan0 is up on it" in unplugged[0],
+    unplugged,
+)
+check(
+    "  a link known to be down holds nothing back",
+    known_down[2] == ["2-1.2"] and any(c.startswith("rmmod") for c in known_down[1]),
+    known_down,
+)
+check(
+    "a radio with no way to reset it: NetworkManager is not stopped",
+    no_way[0] == "This box has no way to reset this radio." and _stopped not in no_way[1],
+    no_way,
+)
+
+# A radio step that did nothing is not a reset: nothing learned from it, and no reboot for it.
+_saved_act = (U.own_reset, U.SYS_NET)
+U.own_reset, U.SYS_NET = lambda driver=None: None, _empty_net
+try:
+    for label, said, counted in (
+        ("no way to reset", no_way[0], False),
+        ("every step declined", unplugged[0], False),
+        ("a real reset", shared[0], True),
+    ):
+        link = U.Link("wlan1", U.validate({}))
+        link.kind = "wifi"
+        link.actor = U.Actor("wlan1", "none")
+        link.actor.do = lambda step, said=said: said
+        link.w.outage = {
+            "since": 100.0,
+            "declared": 120.0,
+            "cause": "radio",
+            "done": ["reconnect", "restart", "radio"],
+            "held": [],
+            "skipped": [],
+            "next_reconnect": None,
+            "gap": 300,
+            "radio_tried": 900.0,
+            "radio_n": 1,
+            "radio_at": 900.0,
+            "radio_at_was": None,
+        }
+        link.act(900.0, ["radio"], dict)
+        o = link.w.outage
+        check(
+            f"{label}: {'counted' if counted else 'not counted'} as a reset, and its next try keeps its time",
+            link.reset_mine is counted
+            and bool(link.reset_at) is counted
+            and ("radio_at" in o) is counted
+            and o["radio_tried"] == 900.0
+            and o["radio_n"] == 1,
+            (link.reset_mine, link.reset_at, o),
+        )
+finally:
+    U.own_reset, U.SYS_NET = _saved_act
+
+# A missing interface: its own facts say what can be done, and another adapter's errors are not its own.
+_saved_miss = (U.SYS_NET, R.SYS, R.MODULES, U.own_reset, U.busy, U.recent_kernel)
+_left = {"driver": "aic8800_fdrv", "usb": {"id": "1111:4444", "port": "2-1.2", "product": "Radio"}}
+_storage = [("2-1.1", "1111", "3333"), ("2-1.2", "1111", "5555")]
+_crash = "999.0 box kernel: aicwf: cmd queue crashed"
+_named = "999.0 box kernel: aicwf 2-1.2: cmd queue crashed"
+try:
+    R.MODULES = _mods_tree()
+    theirs = _gone_look(_sys_tree(usb=_storage, interfaces=_wlan0), _left, [_crash])
+    R.MODULES = _mods_tree()
+    own = _gone_look(_sys_tree(usb=_storage, interfaces=_wlan0), _left, [_named])
+    alone = _gone_look(_sys_tree(usb=_storage[1:]), _left, [_crash])
+    unknown = _gone_look(_sys_tree(usb=_storage, interfaces=_wlan0), None)
+finally:
+    U.SYS_NET, R.SYS, R.MODULES, U.own_reset, U.busy, U.recent_kernel = _saved_miss
+check(
+    "an unnamed driver error is not charged to a missing adapter while another uses the driver",
+    theirs["cause"] == "gone" and not theirs["driver_errors"],
+    theirs,
+)
+check(
+    "  one naming its USB port is, and so is any with no other adapter on the driver",
+    own["cause"] == "radio" and own["driver_errors"] and alone["cause"] == "radio" and alone["driver_errors"],
+    (own, alone),
+)
+check(
+    "a missing interface nothing is known of: no radio reset is offered",
+    "radio" not in unknown["can"] and "reboot" in unknown["can"] and "radio" in own["can"],
+    (unknown["can"], own["can"]),
+)
+
 print("\nfailures:", fails)
 sys.exit(1 if fails else 0)
