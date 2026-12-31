@@ -73,6 +73,8 @@ MOD_RE = re.compile(r"[A-Za-z0-9_-]+")
 BACK_WAIT = 20  # seconds for the interface to come back after each way
 USBDEVFS_RESET = 0x5514  # _IO('U', 20)
 DRIVER_GRACE = 90  # seconds a driver's own reset is left to work
+NO_WAY = "This box has no way to reset this radio."
+NOT_RESET = "Nothing was reset: "  # how reset() starts when every way was declined
 SETTLE_WAIT = 30  # seconds a hotspot start waits for a WiFi link that is still joining
 DRIVER_LINE = "aic8800: firmware not answering: resetting the device"
 # Boards with a power line for their WiFi chip that software can switch: (board model, the chip's USB id) → the rfkill
@@ -457,6 +459,22 @@ def _working(iface, target, driver=None, down=()):
     return sorted(out)
 
 
+def driver_shared(driver, port):
+    """Whether another USB device than the one at port has a network interface on this driver."""
+    if not driver or not port:
+        return False
+    for name in _netdevs():
+        usb = _netdev_usb(name)
+        if usb is not None and usb.name != port and _netdev_driver(name) == driver:
+            return True
+    return False
+
+
+def nothing_done(said):
+    """Whether reset() said that it did nothing: no way to, or every way would have cut a working link."""
+    return isinstance(said, str) and said.startswith((NO_WAY, NOT_RESET))
+
+
 def _not_reloaded(driver, blockers, what="reloaded"):
     names = ", ".join(blockers)
     verb = "is" if len(blockers) == 1 else "are"
@@ -633,7 +651,9 @@ def reset(
     iface, port=None, driver=None, product=None, run=_run, sleep=time.sleep, wait=BACK_WAIT, down=(), usb_id=None
 ):
     """Reset the radio behind iface (its USB port and driver as netinv.device_facts gives them).
-    One line saying what was done and whether the interface came back."""
+    One line saying what was done and whether the interface came back. Other links that work hold back
+    the steps that would cut them; they are looked for before NetworkManager is stopped, which
+    disconnects them, and it is stopped only when a step is left to take."""
     tried = []
     usb = _usb_target(port)
     sdio = None if usb else _sdio_target(iface)  # looked up while the interface is still there
@@ -642,7 +662,11 @@ def reset(
         _power_switch(port, gone=gone, usb_id=usb_id) if usb else None
     )  # the chip's line, from its id or the board's
     onbus = None if usb or sdio else _bus_target(iface)
-    nm = run("systemctl", "is-active", "--quiet", "NetworkManager", timeout=10)[0] == 0
+    on_device = _working(iface, _target_path(iface, usb), down=down) if usb or sdio or onbus else []
+    by_driver = bool(driver and MOD_RE.fullmatch(driver))
+    on_driver = _working(iface, _target_path(iface, usb), driver=driver, down=down) if by_driver else []
+    acts = bool((usb or sdio or onbus) and not on_device) or (gone and bool(power)) or (by_driver and not on_driver)
+    nm = acts and run("systemctl", "is-active", "--quiet", "NetworkManager", timeout=10)[0] == 0
     if nm:
         run("systemctl", "stop", "NetworkManager", timeout=90)
     back = False
@@ -662,7 +686,7 @@ def reset(
                 except OSError as exc:
                     tried.append(f"Switching the chip's power failed ({exc})")
             if not back:
-                others = _working(iface, _target_path(iface, target), down=down)
+                others = on_device
                 if others:
                     verb = "is" if len(others) == 1 else "are"
                     tried.append(f"{name} not reset: {', '.join(others)} {verb} up on it")
@@ -701,7 +725,7 @@ def reset(
                         except OSError as exc:
                             tried.append(f"{name}: authorized failed ({exc})")
         if not back and sdio:
-            others = _working(iface, _target_path(iface, None), down=down)
+            others = on_device
             if others:
                 verb = "is" if len(others) == 1 else "are"
                 tried.append(f"SDIO {sdio['func']} ({sdio['driver']}) not reset: {', '.join(others)} {verb} up on it")
@@ -721,7 +745,7 @@ def reset(
                     except OSError as exc:
                         tried.append(f"SD host {sdio['host']}: unbind/bind failed ({exc})")
         if not back and onbus and onbus["bus"] == "pci":
-            others = _working(iface, _target_path(iface, None), down=down)
+            others = on_device
             if others:
                 verb = "is" if len(others) == 1 else "are"
                 tried.append(f"PCI {onbus['name']} ({onbus['driver']}) not reset: {', '.join(others)} {verb} up on it")
@@ -751,7 +775,7 @@ def reset(
                     except OSError as exc:
                         tried.append(f"{name}: remove and rescan failed ({exc})")
         if not back and onbus and onbus["bus"] == "platform":
-            others = _working(iface, _target_path(iface, None), down=down)
+            others = on_device
             if others:
                 verb = "is" if len(others) == 1 else "are"
                 tried.append(
@@ -766,8 +790,8 @@ def reset(
                     back = _back(iface, wait, sleep)
                 except OSError as exc:
                     tried.append(f"{name}: unbind/bind failed ({exc})")
-        if not back and driver and MOD_RE.fullmatch(driver):
-            others = _working(iface, _target_path(iface, usb), driver=driver, down=down)
+        if not back and by_driver:
+            others = on_driver
             if others:
                 tried.append(_not_reloaded(driver, others))
             else:
@@ -797,9 +821,11 @@ def reset(
         if nm:
             run("systemctl", "start", "NetworkManager", timeout=90)
     if not tried:
-        return "This box has no way to reset this radio."
+        return NO_WAY
     said = ". ".join(t[0].upper() + t[1:] for t in tried) + (
         f". {iface} is back." if back else f". {iface} did not return."
     )
+    if not acts:
+        return NOT_RESET + said
     hs = restore_hotspot(run)
     return said + (f" {hs}" if hs else "")

@@ -1582,6 +1582,15 @@ class Watch:
         o = self.outage
         if not o:
             return
+        if step == "radio":
+            # Its next try keeps its time (RADIO_AGAIN); only the reboot for a radio still not back after a reset
+            # must not count from it, but from an earlier reset that was one.
+            was = o.pop("radio_at_was", None)
+            if was is None:
+                o.pop("radio_at", None)
+            else:
+                o["radio_at"] = was
+            return
         if step in o["done"]:
             o["done"].remove(step)
         if step in o.get("skipped", ()):
@@ -2472,6 +2481,8 @@ class Actor:
             down=self.other_down,
             usb_id=usb.get("id"),
         )
+        if said and radio.nothing_done(reset_said):
+            return f"{reset_said} {said}"  # its start says that nothing was reset
         return f"{said} {reset_said}".strip() if said else reset_said
 
     def _reboot(self):
@@ -3206,28 +3217,32 @@ class Link:
         kernel: the kernel journal lines read once for this pass, shared by all the links."""
         i, w = self.iface, self.w
         if not (SYS_NET / i).exists() and self.kind == "wifi":
+            from irate_box.root import radio
+
             self.backend = "none"
             # The radio step powers the chip's known line off and on first; the reboot step follows it through
             # the hardware reset (the default) or, where the owner chose it, an orderly reboot.
-            self.can = repairs_for("none", i, self.radio_seen) | {"radio", "reboot"}
+            # With nothing remembered of the radio there is nothing to reset it by.
+            facts = self.radio_seen or getattr(self.actor, "facts", None) or {}
+            self.can = {"reboot"} | ({"radio"} if facts.get("usb") or facts.get("driver") else set())
             if self.actor:
                 self.actor.backend = self.backend
             # The driver's own reset takes the interface away while it works (a USB reset re-enumerates the chip):
             # left to it for DRIVER_GRACE, as on the path below. Read from sysfs, never from the radio's tools.
             own = self._read_reset_age(now)
             usb = (self.radio_seen or {}).get("usb") or {}
+            # A line that does not say which adapter failed can be another's on the same driver.
+            shared = radio.driver_shared(self.driver(), usb.get("port"))
             kernel_lines = kernel if kernel is not None else recent_kernel(since=self.reset_at) if own is None else []
             error_since = max(self.reset_at, self.driver_error_since)
             errs = (
-                fresh_driver_errors(kernel_lines, i, self.driver(), usb.get("port"), since=error_since)
+                fresh_driver_errors(kernel_lines, i, self.driver(), usb.get("port"), since=error_since, working=shared)
                 if own is None
                 else []
             )
             failed = (w.outage or {}).get("radio_tried") is not None
             left = None
             if own is None and not errs and failed:
-                from irate_box.root import radio
-
                 left = radio.adapter_left(usb, self.driver())
             if left:
                 self.adapter_gone = True
@@ -3385,6 +3400,8 @@ class Link:
 
     def act(self, now, actions, status):
         """The steps the watchdog decided on, taken; status(): this link's report, written before a reboot."""
+        from irate_box.root import radio
+
         notify.watchdog()
         w, _i = self.w, self.iface
         if self.actor is not None:
@@ -3398,8 +3415,6 @@ class Link:
             # outage (hotspot_due) at once; otherwise at any check, at most every HOTSPOT_RETRY, since a reset
             # the driver mends between two checks (an AIC8800's ~13 s) never shows as an outage here at all.
             due, self.hotspot_due = self.hotspot_due, False
-            from irate_box.root import radio
-
             if (
                 not self.dry
                 and (due or now - _hotspot_tried[0] >= HOTSPOT_RETRY)
@@ -3438,7 +3453,7 @@ class Link:
                     self.pinned = {"bssid": result.split()[2].rstrip(":"), "at": now}
                 elif "could not lock" in result or "plain reconnect" in result or _nothing_done(result):
                     self.pinned = None
-                acted_step = "reconnect"
+                acted_step, idle = "reconnect", _nothing_done(result)
             else:
                 # Read again now: the look that decided this can be seconds old, and a driver that resets its own
                 # device says so only when it starts. Taken on top of that reset, the step would stop NetworkManager
@@ -3453,7 +3468,8 @@ class Link:
                     self.actor.reboot_kind = w.eff.get("reboot_kind", DEFAULT["reboot_kind"])
                 result = self.actor.do(step)
                 self.pinned = None if step in ("reconnect", "restart", "radio") else self.pinned
-                if step == "radio":
+                idle = _nothing_done(result) or (step == "radio" and radio.nothing_done(result))
+                if step == "radio" and not idle:
                     self.reset_at = time.time()
                     self.reset_mine, self.reset_learned = self.kind == "wifi", False
                 acted_step = step
@@ -3465,7 +3481,7 @@ class Link:
             )
             if result:
                 w.log(time.time(), "result", str(result)[:300])
-            if _nothing_done(result):
+            if idle:
                 w.not_done(now, acted_step)
 
 
